@@ -100,7 +100,7 @@ export interface Prescription {
   bills?: Bill[];
 }
 
-const RX_CACHE_KEY = 'cortex_prescriptions_cache_v1';
+const RX_CACHE_KEY = 'cortex_prescriptions_cache_v2';
 const RX_CACHE_TTL = 5 * 60 * 1000; // 5 minutes cache
 
 export const clearPrescriptionCache = () => {
@@ -131,7 +131,17 @@ export const getAllPrescriptions = async (searchTerm?: string, forceRefresh = fa
       } catch {}
     }
 
-    const data = await convex.query(api.prescriptions.list, {});
+    const data: any[] = [];
+    let cursor: string | null = null;
+    let isDone = false;
+    while (!isDone) {
+      const page: any = await convex.query(api.prescriptions.listPage, {
+        paginationOpts: { cursor, numItems: 100 },
+      });
+      data.push(...page.page);
+      cursor = page.continueCursor;
+      isDone = page.isDone;
+    }
     let results = data.map((item: any) => ({ ...item, id: item._id })) as Prescription[];
 
     if (typeof window !== 'undefined' && !searchTerm) {
