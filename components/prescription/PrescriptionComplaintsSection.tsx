@@ -91,7 +91,7 @@ export default function PrescriptionComplaintsSection({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [dbSuggestions, setDbSuggestions] = useState<string[]>([]);
   const suggestionsBoxRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const statusTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -466,9 +466,9 @@ export default function PrescriptionComplaintsSection({
 
           {/* Input Field with Auto-Suggest */}
           <div className="relative flex-1 flex items-center min-w-0">
-            <input
+            <textarea
               ref={inputRef}
-              type="text"
+              rows={Math.max(1, (activeValue || '').split('\n').length)}
               value={activeValue}
               onChange={(e) => {
                 const val = e.target.value.replace(/^[\s,]+/, '');
@@ -517,11 +517,7 @@ export default function PrescriptionComplaintsSection({
                     return;
                   }
                   if (e.key === 'Enter') {
-                    e.preventDefault();
-                    const target = filteredSuggestions[highlightedComplaintIdx >= 0 ? highlightedComplaintIdx : 0];
-                    if (target) {
-                      handleSelectSuggestion(target);
-                    }
+                    setShowSuggestions(false);
                     return;
                   }
                   if (e.key === 'Escape') {

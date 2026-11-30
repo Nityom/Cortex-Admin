@@ -144,7 +144,9 @@ export default function PrescriptionPage() {
               </button>
             </div>
           )}
-          <form onSubmit={form.handleSubmit} className="space-y-5">
+          <form onSubmit={form.handleSubmit} onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault();
+          }} className="space-y-5">
           {/* 1. Patient Info Banner with Visit Controls & Doctor Selection */}
           <PrescriptionPatientBanner
             formData={form.formData}

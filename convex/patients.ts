@@ -1,5 +1,7 @@
-import { mutation, query } from "./_generated/server";
+import { mutation, query, MutationCtx } from "./_generated/server";
+import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
 
 // Store every normalized substring as a search token. This lets the full-text
 // index serve legacy "contains" searches without scanning the patients table.
@@ -13,6 +15,14 @@ const buildSearchTerms = (name: string, phone: string, reference: string) => {
     }
     return Array.from(terms).join(" ");
 };
+
+// Dual-write the new index while the existing patient search remains active.
+async function syncPatientSearch(ctx: MutationCtx, id: Id<"patients">, terms: string) {
+    const existing = await ctx.db.query("patient_search")
+        .withIndex("by_patient", (q) => q.eq("patient_id", id)).first();
+    if (existing) await ctx.db.patch(existing._id, { search_terms: terms });
+    else await ctx.db.insert("patient_search", { patient_id: id, search_terms: terms });
+}
 
 // Create a new patient
 export const create = mutation({
@@ -55,6 +65,7 @@ export const create = mutation({
             if (Object.keys(patches).length > 0) {
                 await ctx.db.patch(existingPatient._id, patches);
             }
+            await syncPatientSearch(ctx, existingPatient._id, buildSearchTerms(existingPatient.name, existingPatient.phone_number, existingPatient.reference_number || ""));
             return existingPatient._id;
         }
 
@@ -97,6 +108,7 @@ export const create = mutation({
             whatsapp_number: args.whatsapp_number,
             search_terms: buildSearchTerms(args.name, args.phone_number, reference_number),
         });
+        await syncPatientSearch(ctx, newPatientId, buildSearchTerms(args.name, args.phone_number, reference_number));
         return newPatientId;
     },
 });
@@ -135,6 +147,7 @@ export const migratePrefixToCRX = mutation({
                     reference_number: newRef,
                     search_terms: buildSearchTerms(p.name, p.phone_number, newRef),
                 });
+                await syncPatientSearch(ctx, p._id, buildSearchTerms(p.name, p.phone_number, newRef));
             }
         }
         return true;
@@ -160,6 +173,41 @@ export const backfillSearchTerms = mutation({
             });
         }
         return { done: page.isDone, cursor: page.continueCursor, updated: page.page.length };
+    },
+});
+
+// Safe to rerun: each batch creates or refreshes index entries without removing
+// the legacy search field. Complete and verify all batches before switching reads.
+export const backfillPatientSearchIndex = mutation({
+    args: { cursor: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        const page = await ctx.db.query("patients").order("asc").paginate({
+            numItems: 50,
+            cursor: args.cursor ?? null,
+        });
+        for (const patient of page.page) {
+            await syncPatientSearch(ctx, patient._id,
+                buildSearchTerms(patient.name, patient.phone_number, patient.reference_number || ""));
+        }
+        return { done: page.isDone, cursor: page.continueCursor, updated: page.page.length };
+    },
+});
+
+export const verifyPatientSearchIndex = query({
+    args: { cursor: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        const page = await ctx.db.query("patients").order("asc").paginate({
+            numItems: 50, cursor: args.cursor ?? null,
+        });
+        let missing = 0;
+        let outdated = 0;
+        for (const patient of page.page) {
+            const entry = await ctx.db.query("patient_search")
+                .withIndex("by_patient", (q) => q.eq("patient_id", patient._id)).first();
+            if (!entry) missing++;
+            else if (entry.search_terms !== buildSearchTerms(patient.name, patient.phone_number, patient.reference_number || "")) outdated++;
+        }
+        return { done: page.isDone, cursor: page.continueCursor, checked: page.page.length, missing, outdated };
     },
 });
 
@@ -243,12 +291,20 @@ export const list = query({
     },
 });
 
-export const search = query({
-    args: { searchTerm: v.string() },
+export const listPage = query({
+    args: { paginationOpts: paginationOptsValidator },
     handler: async (ctx, args) => {
+        return await ctx.db.query("patients").order("desc").paginate(args.paginationOpts);
+    },
+});
+
+export const search = query({
+    args: { searchTerm: v.string(), limit: v.optional(v.number()) },
+    handler: async (ctx, args) => {
+        const limit = Math.max(1, Math.min(50, Math.floor(args.limit ?? 50)));
         const rawTerm = args.searchTerm.trim();
         if (!rawTerm) {
-            return await ctx.db.query("patients").order("desc").take(50);
+            return await ctx.db.query("patients").order("desc").take(limit);
         }
 
         const upper = rawTerm.toUpperCase();
@@ -274,7 +330,7 @@ export const search = query({
             const byPhone = await ctx.db
                 .query("patients")
                 .withIndex("by_phone", (q) => q.eq("phone_number", digits))
-                .collect();
+                .take(limit);
             if (byPhone.length > 0) return byPhone;
         }
 
@@ -286,7 +342,7 @@ export const search = query({
                 const indexedSubstrings = await ctx.db
                     .query("patients")
                     .withSearchIndex("search_substrings", (q) => q.search("search_terms", normalizedTerm))
-                    .take(50);
+                    .take(limit);
                 if (indexedSubstrings.length > 0) return indexedSubstrings;
             }
         } catch {
@@ -297,7 +353,7 @@ export const search = query({
             return await ctx.db
                 .query("patients")
                 .withSearchIndex("search_name", (q) => q.search("name", rawTerm))
-                .take(50);
+                .take(limit);
         } catch {
             return [];
         }
@@ -325,6 +381,7 @@ export const update = mutation({
             ...updates,
             search_terms: buildSearchTerms(nextName, nextPhone, current.reference_number || ""),
         });
+        await syncPatientSearch(ctx, id, buildSearchTerms(nextName, nextPhone, current.reference_number || ""));
         return await ctx.db.get(id);
     },
 });
@@ -332,6 +389,9 @@ export const update = mutation({
 export const remove = mutation({
     args: { id: v.id("patients") },
     handler: async (ctx, args) => {
+        const entry = await ctx.db.query("patient_search")
+            .withIndex("by_patient", (q) => q.eq("patient_id", args.id)).first();
+        if (entry) await ctx.db.delete(entry._id);
         await ctx.db.delete(args.id);
     },
 });

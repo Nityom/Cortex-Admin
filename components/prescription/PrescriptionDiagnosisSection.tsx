@@ -135,7 +135,7 @@ export default function PrescriptionDiagnosisSection({
   const [highlightedDiagIdx, setHighlightedDiagIdx] = useState(0);
   const gynaeBoxRef = useRef<HTMLDivElement>(null);
 
-  const inlineInputRef = useRef<HTMLInputElement>(null);
+  const inlineInputRef = useRef<HTMLTextAreaElement>(null);
   const suggestionsBoxRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const statusTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -690,9 +690,9 @@ export default function PrescriptionDiagnosisSection({
 
           {/* Input Field with Auto-Suggest */}
           <div className="relative flex-1 flex items-center min-w-0">
-            <input
+            <textarea
               ref={inlineInputRef}
-              type="text"
+              rows={Math.max(1, (activeVal || '').split('\n').length)}
               value={activeVal}
               onChange={(e) => {
                 const val = e.target.value.replace(/^[\s,]+/, '');
@@ -735,11 +735,7 @@ export default function PrescriptionDiagnosisSection({
                     return;
                   }
                   if (e.key === 'Enter') {
-                    e.preventDefault();
-                    const target = gynaeSuggestions[highlightedDiagIdx >= 0 ? highlightedDiagIdx : 0];
-                    if (target) {
-                      handleSelectGynaeSuggestion(target);
-                    }
+                    setShowGynaeSuggestions(false);
                     return;
                   }
                   if (e.key === 'Escape') {

@@ -114,13 +114,13 @@ export default function AppointmentsPage() {
   const allAppointments = useQuery(api.appointments.list);
   const allPatients = useQuery(
     api.patients.search,
-    debouncedSearchQuery.trim().length >= 2 ? { searchTerm: debouncedSearchQuery.trim() } : "skip"
+    debouncedSearchQuery.trim().length >= 2 ? { searchTerm: debouncedSearchQuery.trim(), limit: 20 } : "skip"
   );
 
   React.useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedSearchQuery(patientSearchQuery);
-    }, 250);
+    }, 400);
     return () => clearTimeout(handler);
   }, [patientSearchQuery]);
 

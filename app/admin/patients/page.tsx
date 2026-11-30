@@ -385,7 +385,7 @@ const ViewPatients = () => {
             phone_number: cleanPhone || '—',
             age: validAge,
             sex: (isSamiksha ? 'Female' : (dbp.sex || 'Female')),
-            latestVisit: dbp.created_at || new Date().toISOString(),
+            latestVisit: '',
             totalVisits: 0,
             prescriptions: [],
             created_at: dbp.created_at,

@@ -1206,6 +1206,7 @@ function PrintPrescriptionContent() {
         }
 
         .clinical-strip-val {
+          white-space: pre-line;
           font-weight: normal;
           color: #111111;
         }
@@ -1241,6 +1242,7 @@ function PrintPrescriptionContent() {
         }
 
         .diagnosis-text {
+          white-space: pre-line;
           font-weight: normal;
           color: #111111;
           text-transform: uppercase;

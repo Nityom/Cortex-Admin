@@ -225,10 +225,8 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
           setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : matchingSuggestions.length - 1));
           return;
         }
-        if (e.key === 'Enter' && matchingSuggestions.length > 0) {
-          e.preventDefault();
-          const target = highlightedIndex >= 0 ? matchingSuggestions[highlightedIndex] : matchingSuggestions[0];
-          handleSelectSuggestion(target);
+        if (e.key === 'Enter') {
+          setShowSuggestions(false);
           return;
         }
         if (e.key === 'Tab' && matchingSuggestions.length > 0) {
@@ -290,7 +288,7 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
             <div className="px-3 py-1.5 bg-emerald-50/80 border-b border-emerald-100 flex items-center justify-between text-[11px] font-bold text-emerald-900">
               <span className="flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                Suggestions (Enter to apply)
+                Suggestions (Tab to apply)
               </span>
               <button
                 type="button"

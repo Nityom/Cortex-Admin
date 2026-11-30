@@ -70,6 +70,14 @@ export default defineSchema({
       searchField: "search_terms",
     }),
 
+  // Staged search index. Patient documents remain authoritative during migration.
+  patient_search: defineTable({
+    patient_id: v.id("patients"),
+    search_terms: v.string(),
+  })
+    .index("by_patient", ["patient_id"])
+    .searchIndex("search_terms", { searchField: "search_terms" }),
+
   prescriptions: defineTable({
     patient_name: v.string(),
     phone_number: v.string(),

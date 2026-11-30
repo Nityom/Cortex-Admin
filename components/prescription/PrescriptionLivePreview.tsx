@@ -277,7 +277,7 @@ export default function PrescriptionLivePreview({
         <span className="font-extrabold text-black uppercase text-[10px] tracking-wider shrink-0">
           Chief Complaints:
         </span>
-        <span className="font-semibold text-slate-800">{chiefComplaintText}</span>
+        <span className="font-semibold text-slate-800 whitespace-pre-line">{chiefComplaintText}</span>
       </div>
     );
   };
@@ -290,7 +290,7 @@ export default function PrescriptionLivePreview({
         <span className="font-extrabold text-black uppercase text-[10px] tracking-wider shrink-0">
           Medical History:
         </span>
-        <span className="font-semibold text-slate-800">{medicalHistoryText}</span>
+        <span className="font-semibold text-slate-800 whitespace-pre-line">{medicalHistoryText}</span>
       </div>
     );
   };
@@ -303,7 +303,7 @@ export default function PrescriptionLivePreview({
         <span className="font-extrabold text-black uppercase text-[10px] tracking-wider shrink-0">
           Clinical Examination:
         </span>
-        <span className="font-semibold text-slate-800">{cleanFindingsText}</span>
+        <span className="font-semibold text-slate-800 whitespace-pre-line">{cleanFindingsText}</span>
       </div>
     );
   };
@@ -314,7 +314,7 @@ export default function PrescriptionLivePreview({
     return (
       <div key="diagnosis" className="py-2 text-xs sm:text-sm border-b border-slate-300">
         <span className="font-extrabold text-black">Diagnosis: </span>
-        <span className="font-bold text-slate-900 uppercase">
+        <span className="font-bold text-slate-900 uppercase whitespace-pre-line">
           {diagnosisText}
         </span>
       </div>

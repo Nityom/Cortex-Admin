@@ -183,6 +183,7 @@ export const list = query({
         const uniqueRxIds = Array.from(
             new Set(
                 bills
+                    .filter((b) => !b.doctor_name)
                     .map((b) => b.prescription_id)
                     .filter((id) => typeof id === "string" && id.length > 10 && id !== "DIRECT_BILL" && id !== "IPD_DIRECT")
             )
