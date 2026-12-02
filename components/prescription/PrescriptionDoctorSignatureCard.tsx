@@ -20,6 +20,7 @@ interface PrescriptionDoctorSignatureCardProps {
   saving: boolean;
   isEditMode: boolean;
   handlePrintablePrescription: () => void;
+  onSave: () => void;
   onEmailPrescription?: () => void;
   onOpenSaveTemplate?: () => void;
   nextReadyPatientName?: string;
@@ -38,6 +39,7 @@ export default function PrescriptionDoctorSignatureCard({
   saving,
   isEditMode,
   handlePrintablePrescription,
+  onSave,
   onEmailPrescription,
   onOpenSaveTemplate,
   nextReadyPatientName,
@@ -136,6 +138,9 @@ export default function PrescriptionDoctorSignatureCard({
       {/* Main Save & Print Action Button */}
       <div className="flex flex-col items-center gap-3 mt-8 pb-10">
         <div className="flex flex-col sm:flex-row justify-center gap-4 w-full max-w-xl">
+          <button type="button" onClick={onSave} disabled={loading || saving} className="svasth-action svasth-action-tertiary disabled:cursor-not-allowed disabled:opacity-50">
+            {isEditMode ? 'Update Prescription' : 'Save Prescription'}
+          </button>
           <button
             type="submit"
             disabled={loading || saving}

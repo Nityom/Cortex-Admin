@@ -367,6 +367,8 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
             advice={form.formData.advice}
             onUpdateAdvice={(val) => form.setFormData((prev: any) => ({ ...prev, advice: val }))}
             testsRequested={form.testsRequested}
+            newTestName={form.newTestName}
+            setNewTestName={form.setNewTestName}
             setTestsRequested={form.setTestsRequested}
             referralDocName={form.referralDocName}
             setReferralDocName={form.setReferralDocName}
@@ -426,6 +428,7 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
             saving={form.saving}
             isEditMode={form.isEditMode}
             handlePrintablePrescription={form.handlePrintablePrescription}
+            onSave={form.handleSaveOnly}
             onEmailPrescription={form.handleOpenEmailModal}
             nextReadyPatientName={form.nextReadyPatient?.name}
             onMoveToNextPatient={form.moveToNextReadyPatient}

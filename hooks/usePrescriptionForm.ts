@@ -625,6 +625,7 @@ export function usePrescriptionForm() {
   const [procedureAdvice, setProcedureAdvice] = useState('');
   const [dietExercise, setDietExercise] = useState('');
   const [investigationText, setInvestigationText] = useState('');
+  const [newTestName, setNewTestName] = useState('');
   const [testsRequested, setTestsRequested] = useState<any[]>([]);
   const [followupCount, setFollowupCount] = useState('5');
   const [followupUnit, setFollowupUnit] = useState('Days');
@@ -1768,7 +1769,19 @@ export function usePrescriptionForm() {
         email: patientEmail,
       };
 
-      const patient = await getOrCreatePatient(patientData);
+      const selectedReference = formData.reference_number || patientReferenceNumber;
+      let patient;
+      if (selectedReference) {
+        patient = await getPatientByReference(selectedReference);
+        if (!patient) throw new Error(`Patient ${selectedReference} was not found. Check the patient record before saving.`);
+        const savedPhone = (patient.phone_number || '').replace(/\D/g, '').slice(-10);
+        const enteredPhone = (patientData.phone_number || '').replace(/\D/g, '').slice(-10);
+        if (savedPhone && enteredPhone && savedPhone !== enteredPhone) {
+          throw new Error(`The phone number does not match patient ${selectedReference}. Check the patient record before saving.`);
+        }
+      } else {
+        patient = await getOrCreatePatient(patientData);
+      }
       if (!patient || !patient.reference_number) {
         throw new Error('Could not retrieve or create patient record with reference number.');
       }
@@ -1803,6 +1816,7 @@ export function usePrescriptionForm() {
       const allInvestigations = [
         investigationText || formData.investigation,
         ...testsRequested.map((t) => `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`),
+        newTestName.trim(),
       ].filter(Boolean).join(', ');
       const allFindings = [findingsText, generalExam, systemicExam].filter(Boolean).join('\n');
 
@@ -2002,6 +2016,7 @@ export function usePrescriptionForm() {
     const allInvestigations = [
       investigationText || formData.investigation,
       ...testsRequested.map((t) => `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`),
+      newTestName.trim(),
     ].filter(Boolean).join(', ');
 
     return {
@@ -2111,6 +2126,16 @@ export function usePrescriptionForm() {
   };
 
   // Submit Handler (Save & Print)
+  const handleSaveOnly = async () => {
+    setLoading(true);
+    try {
+      const saved = await savePrescriptionToDatabase();
+      if (saved) showTemplateToast('Prescription saved successfully!');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -2159,6 +2184,7 @@ export function usePrescriptionForm() {
     const allInvestigations = [
       investigationText || formData.investigation,
       ...testsRequested.map((t) => `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`),
+      newTestName.trim(),
     ].filter(Boolean).join(', ');
     const allFindings = [findingsText, generalExam, systemicExam].filter(Boolean).join('\n');
     const allDoctorNotes = [drNotes, quickNotes].filter(Boolean).join('\n');
@@ -2686,6 +2712,8 @@ export function usePrescriptionForm() {
     setDietExercise,
     investigationText,
     setInvestigationText,
+    newTestName,
+    setNewTestName,
     testsRequested,
     setTestsRequested,
     followupCount,
@@ -2750,6 +2778,7 @@ export function usePrescriptionForm() {
 
     // Actions & Handlers
     handleSubmit,
+    handleSaveOnly,
     handlePrintablePrescription,
     nextReadyPatient,
     moveToNextReadyPatient,

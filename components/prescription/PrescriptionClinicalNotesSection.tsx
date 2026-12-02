@@ -102,6 +102,8 @@ interface PrescriptionClinicalNotesSectionProps {
   onUpdateAdvice: (val: string) => void;
   testsRequested: TestRequestedItem[];
   setTestsRequested: React.Dispatch<React.SetStateAction<TestRequestedItem[]>>;
+  newTestName: string;
+  setNewTestName: React.Dispatch<React.SetStateAction<string>>;
   referralDocName: string;
   setReferralDocName: (val: string) => void;
   referralSpeciality: string;
@@ -135,6 +137,8 @@ export default function PrescriptionClinicalNotesSection({
   onUpdateAdvice,
   testsRequested,
   setTestsRequested,
+  newTestName,
+  setNewTestName,
   referralDocName,
   setReferralDocName,
   referralSpeciality,
@@ -158,7 +162,6 @@ export default function PrescriptionClinicalNotesSection({
 }: PrescriptionClinicalNotesSectionProps) {
   const isGynae = (selectedDoctorName || "").toLowerCase().includes("shilpa") || (selectedDoctorName || "").toLowerCase().includes("shillpa") || (selectedDoctorName || "").toLowerCase().includes("gyn");
   const docCategory = isGynae ? "Obstetrics & Gynaecology" : "Orthopaedics";
-  const [newTestName, setNewTestName] = useState('');
   const [showTestSuggestions, setShowTestSuggestions] = useState(false);
   const [highlightedSuggestionIdx, setHighlightedSuggestionIdx] = useState(-1);
   const [savedCustomTests, setSavedCustomTests] = useState<string[]>([]);

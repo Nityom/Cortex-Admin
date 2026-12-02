@@ -204,7 +204,7 @@ export default function PrescriptionPage() {
           procedureAdvice={form.procedureAdvice}
           drNotes={form.drNotes}
           investigationText={form.investigationText}
-          testsRequested={form.testsRequested}
+          testsRequested={[...form.testsRequested, ...(form.newTestName.trim() ? [{ name: form.newTestName.trim() }] : [])]}
           referralDocName={form.referralDocName}
           referralSpeciality={form.referralSpeciality}
           referralPhone={form.referralPhone}

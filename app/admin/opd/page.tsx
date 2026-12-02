@@ -1137,9 +1137,7 @@ export default function OPDManagementPage() {
 
         patientId = res ? String(res) : undefined;
         // Check if patient reference exists in database
-        if (existingPatientFound?.reference_number) {
-          uhid = existingPatientFound.reference_number.replace(/^CH/i, "CRX");
-        } else if (patientId) {
+        if (patientId) {
           const pt = await getPatientById(patientId);
           if (pt?.reference_number) {
             uhid = pt.reference_number.replace(/^CH/i, "CRX");
@@ -1154,8 +1152,7 @@ export default function OPDManagementPage() {
           }
         }
       } catch (convexErr) {
-        console.warn("Could not sync with Convex directly, using token:", convexErr);
-        uhid = await getNextPatientReference();
+        throw new Error("Could not register the patient. Please try again before adding them to the queue.", { cause: convexErr });
       }
 
       // 2. Next Token number for the day (guaranteed unique sequential)
@@ -1586,7 +1583,7 @@ export default function OPDManagementPage() {
     }
 
     // Mark as In Consultation if currently waiting and creating a new rx
-    if (!prescriptionId && (item.status === "Waiting" || item.status === "Ready")) {
+    if (item.status === "Waiting" || item.status === "Ready") {
       updateStatus(item.id, "In Consultation");
     }
 
@@ -2179,12 +2176,15 @@ export default function OPDManagementPage() {
                       const uhidNorm = (item.uhid || "").trim().toUpperCase();
                       const phoneNorm = (item.phone || "").replace(/\D/g, "").slice(-10);
                       const itemCleanName = (item.name || "").trim().toLowerCase();
+                      const withoutTitle = (name: string) =>
+                        name.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "");
 
                       const isNameCompatible = (rxName?: string) => {
                         if (!rxName) return false;
-                        const rxClean = rxName.trim().toLowerCase();
-                        if (rxClean === itemCleanName) return true;
-                        const itemFirst = itemCleanName.split(/\s+/)[0];
+                        const rxClean = withoutTitle(rxName);
+                        const itemName = withoutTitle(item.name || "");
+                        if (rxClean === itemName) return true;
+                        const itemFirst = itemName.split(/\s+/)[0];
                         const rxFirst = rxClean.split(/\s+/)[0];
                         return itemFirst.length >= 3 && itemFirst === rxFirst;
                       };
@@ -2212,7 +2212,11 @@ export default function OPDManagementPage() {
                         const candidate =
                           prescriptionByPhone.get(`${phoneNorm}_${itemCleanName}`) ||
                           prescriptionByPhone.get(phoneNorm);
-                        if (candidate && isNameCompatible(candidate.patient_name)) {
+                        const candidateRef = (candidate?.reference_number || "").trim().toUpperCase().replace(/^CH/, "CRX");
+                        const queueRef = uhidNorm.replace(/^CH/, "CRX");
+                        const sameReference = candidateRef && queueRef && candidateRef === queueRef;
+                        const sameFullName = candidate?.patient_name && withoutTitle(candidate.patient_name) === withoutTitle(item.name || "");
+                        if (candidate && isNameCompatible(candidate.patient_name) && (sameReference || sameFullName)) {
                           const candidateDate = candidate.prescription_date || (candidate.created_at ? String(candidate.created_at).split("T")[0] : "");
                           if (candidateDate === queueItemDate) {
                             linkedRx = candidate;
