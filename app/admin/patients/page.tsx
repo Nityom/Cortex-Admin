@@ -5,6 +5,7 @@ import { getAllPrescriptions, Prescription as PrescriptionType, deletePrescripti
 import { deletePatient, getPatients, migratePatientsToCRX, updatePatient, createPatient, getPatientByPhoneNumber } from '@/services/patients';
 import { getAll as getAllBills } from '@/services/bills';
 import { Patient } from '@/types/patient';
+import { PatientSearchIndex } from '@/lib/patientSearchIndex';
 import Link from 'next/link';
 import { Alert } from "@/components/ui/alert";
 import PrescriptionHistory from "@/components/PrescriptionHistory";
@@ -245,17 +246,8 @@ const ViewPatients = () => {
       }
       console.log(`Fetched ${dbPatients.length} patients`);
 
-      const dbPatientByRef = new Map(
-        dbPatients
-          .filter(p => p.reference_number)
-          .map(p => [(p.reference_number || '').replace(/^CH/i, 'CRX').trim().toUpperCase(), p])
-      );
-      const dbPatientByPhoneName = new Map(
-        dbPatients.map(p => [`${(p.phone_number || '').replace(/\D/g, '').slice(-10)}_${(p.name || '').trim().toLowerCase()}`, p])
-      );
-      const dbPatientByPhone = new Map(
-        dbPatients.map(p => [(p.phone_number || '').replace(/\D/g, '').slice(-10), p])
-      );
+      // Build O(1) Hash + O(log N) B+ Tree index over DB patients
+      const dbPatientIndex = new PatientSearchIndex(dbPatients);
 
       // Group prescriptions by UHID, falling back to phone + name combination
       prescriptionsWithBills.forEach(prescription => {
@@ -289,12 +281,12 @@ const ViewPatients = () => {
               : `name:${rxName.toLowerCase()}`);
 
         if (!patientMap.has(key)) {
-          // Try to find existing patient in database
-          let existingPatient = null;
-          if (refNum) existingPatient = dbPatientByRef.get(refNum.toUpperCase()) || null;
-          if (!existingPatient && cleanPhone) existingPatient = dbPatientByPhoneName.get(`${cleanPhone}_${rxName.toLowerCase()}`) || null;
+          // O(1) Hash lookup against DB patient index
+          let existingPatient: Patient | null = null;
+          if (refNum) existingPatient = dbPatientIndex.getByReference(refNum) || null;
+          if (!existingPatient && cleanPhone) existingPatient = dbPatientIndex.getByPhoneAndName(cleanPhone, rxName) || null;
           if (!existingPatient && cleanPhone) {
-            const byP = dbPatientByPhone.get(cleanPhone);
+            const byP = dbPatientIndex.getByPhone(cleanPhone);
             if (byP && (byP.name || '').trim().toLowerCase() === rxName.toLowerCase()) {
               existingPatient = byP;
             }
@@ -333,8 +325,8 @@ const ViewPatients = () => {
 
             if (cleanPhone && patient.phone_number === 'Unknown') {
               patient.phone_number = cleanPhone;
-              let existingPatient = refNum ? dbPatientByRef.get(refNum.toUpperCase()) : null;
-              if (!existingPatient) existingPatient = dbPatientByPhoneName.get(`${cleanPhone}_${rxName.toLowerCase()}`);
+              let existingPatient = refNum ? dbPatientIndex.getByReference(refNum) : undefined;
+              if (!existingPatient) existingPatient = dbPatientIndex.getByPhoneAndName(cleanPhone, rxName);
               if (existingPatient) {
                 patient.id = existingPatient.id;
                 patient.reference_number = existingPatient.reference_number?.replace(/^CH/i, 'CRX');
@@ -429,9 +421,44 @@ const ViewPatients = () => {
     fetchPatients();
   }, [fetchPatients]);
 
+  const patientSearchIndex = useMemo(() => {
+    return new PatientSearchIndex(patients);
+  }, [patients]);
+
   useEffect(() => {
     // Filter patients when search term, doctor filter, or date filter changes
     let result = patients;
+
+    if (searchTerm.trim() !== '') {
+      const searchLower = searchTerm.toLowerCase().trim();
+      const looksLikeDate = /\d{2,4}[-/]\d{1,2}/.test(searchLower);
+
+      if (!looksLikeDate) {
+        const indexMatches = patientSearchIndex.search(searchLower, { limit: patients.length });
+        const matchedIds = new Set(indexMatches.map((p) => p.id));
+        result = result.filter((patient) => {
+          if (matchedIds.has(patient.id)) return true;
+          const latestMatches = Boolean(patient.latestVisit && patient.latestVisit.toLowerCase().includes(searchLower));
+          const anyRxDateMatches = (patient.prescriptions || []).some(p => {
+            const rxDate = p.prescription_date || (p as any).date;
+            return rxDate && rxDate.toLowerCase().includes(searchLower);
+          });
+          return latestMatches || anyRxDateMatches;
+        });
+      } else {
+        result = result.filter(patient => {
+          const nameMatches = patient.name.toLowerCase().includes(searchLower);
+          const phoneMatches = patient.phone_number.includes(searchTerm);
+          const refMatches = Boolean(patient.reference_number && patient.reference_number.toLowerCase().includes(searchLower));
+          const latestMatches = Boolean(patient.latestVisit && patient.latestVisit.toLowerCase().includes(searchLower));
+          const anyRxDateMatches = (patient.prescriptions || []).some(p => {
+            const rxDate = p.prescription_date || (p as any).date;
+            return rxDate && rxDate.toLowerCase().includes(searchLower);
+          });
+          return nameMatches || phoneMatches || refMatches || latestMatches || anyRxDateMatches;
+        });
+      }
+    }
 
     if (selectedDoctorFilter !== 'All') {
       result = result.filter(patient => {
@@ -452,27 +479,9 @@ const ViewPatients = () => {
       });
     }
 
-    if (searchTerm.trim() !== '') {
-      const searchLower = searchTerm.toLowerCase().trim();
-      result = result.filter(patient => {
-        const nameMatches = patient.name.toLowerCase().includes(searchLower);
-        const phoneMatches = patient.phone_number.includes(searchTerm);
-        const refMatches = Boolean(patient.reference_number && patient.reference_number.toLowerCase().includes(searchLower));
-
-        // Date search in text input (e.g. searching 2026-11-04 or 04-11-2026)
-        const latestMatches = Boolean(patient.latestVisit && patient.latestVisit.toLowerCase().includes(searchLower));
-        const anyRxDateMatches = (patient.prescriptions || []).some(p => {
-          const rxDate = p.prescription_date || (p as any).date;
-          return rxDate && rxDate.toLowerCase().includes(searchLower);
-        });
-
-        return nameMatches || phoneMatches || refMatches || latestMatches || anyRxDateMatches;
-      });
-    }
-
     setFilteredPatients(result);
     setCurrentPage(1); // Reset to first page on new search or filter change
-  }, [searchTerm, selectedDoctorFilter, selectedDateFilter, patients, getPatientDoctors]);
+  }, [searchTerm, selectedDoctorFilter, selectedDateFilter, patients, patientSearchIndex, getPatientDoctors]);
 
   const orthoCount = useMemo(() => {
     return patients.filter((p) => getPatientDoctors(p).includes('Dr. Vipeen Raut')).length;

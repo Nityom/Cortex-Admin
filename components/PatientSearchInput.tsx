@@ -3,13 +3,17 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, Phone, User, X, CheckCircle2 } from 'lucide-react';
 import { Patient } from '@/types/patient';
+import { PatientSearchIndex } from '@/lib/patientSearchIndex';
+import { searchPatients } from '@/services/patients';
+import { formatDate } from '@/lib/utils';
 
 interface PatientSearchInputProps {
   value: string;
   searchType: 'name' | 'phone';
   onChange: (val: string) => void;
   onSelectPatient: (patient: Patient) => void;
-  patients: Patient[];
+  patients?: Patient[];
+  useServerSearch?: boolean;
   placeholder?: string;
   className?: string;
   required?: boolean;
@@ -21,7 +25,8 @@ export default function PatientSearchInput({
   searchType,
   onChange,
   onSelectPatient,
-  patients,
+  patients = [],
+  useServerSearch = false,
   placeholder = searchType === 'phone' ? 'e.g. 9876543210' : 'Enter patient full name...',
   className = '',
   required = false,
@@ -29,6 +34,7 @@ export default function PatientSearchInput({
 }: PatientSearchInputProps) {
   const [searchTerm, setSearchTerm] = useState(value || '');
   const [debouncedQuery, setDebouncedQuery] = useState(value || '');
+  const [serverResults, setServerResults] = useState<Patient[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -39,32 +45,61 @@ export default function PatientSearchInput({
     setSearchTerm(value || '');
   }, [value]);
 
-  // Debounce input (160ms)
+  // Debounce input (200ms for server search, 160ms for local index)
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedQuery(searchTerm);
-    }, 160);
+    }, useServerSearch ? 200 : 160);
 
     return () => {
       clearTimeout(handler);
     };
-  }, [searchTerm]);
+  }, [searchTerm, useServerSearch]);
 
-  // Filter options based on debounced search query
+  // Build in-memory Hash + B+ Tree index when local `patients` list is supplied
+  const localIndex = useMemo(() => {
+    if (!patients || patients.length === 0) return null;
+    return new PatientSearchIndex(patients);
+  }, [patients]);
+
+  // Server-backed B+ Tree / SearchIndex lookup when `useServerSearch` is enabled
+  useEffect(() => {
+    if (!useServerSearch) return;
+    const trimmed = debouncedQuery.trim();
+    const minLen = searchType === 'phone' ? 3 : 2;
+    if (trimmed.length < minLen) {
+      setServerResults([]);
+      return;
+    }
+
+    let cancelled = false;
+    searchPatients(trimmed, 8, true)
+      .then((res) => {
+        if (!cancelled) setServerResults(res || []);
+      })
+      .catch(() => {
+        if (!cancelled) setServerResults([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQuery, useServerSearch, searchType]);
+
+  // Filter options using Hash + B+ Tree index or server results
   const filteredOptions = useMemo(() => {
     const query = debouncedQuery.trim().toLowerCase();
     if (!query || query.length < 1) {
       return [];
     }
 
-    return patients
-      .filter((pt) => {
-        const nameMatch = pt.name?.toLowerCase().includes(query);
-        const phoneMatch = pt.phone_number?.includes(query);
-        const refMatch = pt.reference_number?.toLowerCase().includes(query);
-        const cityMatch = pt.address?.toLowerCase().includes(query);
-        return nameMatch || phoneMatch || refMatch || cityMatch;
-      })
+    const baseMatches = useServerSearch
+      ? serverResults
+      : localIndex
+      ? localIndex.search(query, { searchType, limit: 8 })
+      : [];
+
+    return [...baseMatches]
       .sort((a, b) => {
         if (searchType === 'phone') {
           const aPhoneStarts = a.phone_number?.startsWith(query);
@@ -80,7 +115,7 @@ export default function PatientSearchInput({
         return (a.name || '').localeCompare(b.name || '');
       })
       .slice(0, 8);
-  }, [debouncedQuery, patients, searchType]);
+  }, [debouncedQuery, localIndex, serverResults, useServerSearch, searchType]);
 
   useEffect(() => {
     setHighlightedIndex(-1);
@@ -239,7 +274,7 @@ export default function PatientSearchInput({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 mt-1 text-xs text-slate-500">
+                <div className="flex items-center gap-2 mt-1 text-xs text-slate-500 flex-wrap">
                   <span>
                     {pt.age ? `${pt.age} Y` : '—'} • {pt.sex || '—'}
                   </span>
@@ -247,6 +282,14 @@ export default function PatientSearchInput({
                     <>
                       <span>•</span>
                       <span className="truncate max-w-[150px]">{pt.address}</span>
+                    </>
+                  )}
+                  {pt.last_visit_date && (
+                    <>
+                      <span>•</span>
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        Last visit: {formatDate(pt.last_visit_date)}
+                      </span>
                     </>
                   )}
                 </div>

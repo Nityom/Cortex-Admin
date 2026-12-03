@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   reviewService,
   recallService,
@@ -8,7 +8,7 @@ import {
   staffPaymentService,
   staffMemberService,
 } from '@/services/registers';
-import { getPatients } from '@/services/patients';
+import { searchPatients } from '@/services/patients';
 import {
   ReviewRecord,
   PatientRecall,
@@ -55,7 +55,7 @@ function RegistersContent() {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
-  const [patients, setPatients] = useState<Patient[]>([]);
+  const patientSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const tabParam = searchParams.get('tab') as RegisterTab;
@@ -160,24 +160,29 @@ function RegistersContent() {
     notes: '',
   });
 
-  // Fetch Patients for autocomplete
   useEffect(() => {
-    getPatients().then((data) => setPatients(data || [])).catch(() => {});
+    return () => {
+      if (patientSearchTimerRef.current) clearTimeout(patientSearchTimerRef.current);
+    };
   }, []);
 
   const handlePatientQueryChange = (val: string) => {
     setPatientSearchQuery(val);
-    if (val.trim()) {
-      const q = val.toLowerCase();
-      const matches = patients.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.phone_number.includes(q) ||
-          (p.reference_number && p.reference_number.toLowerCase().includes(q))
-      );
-      setPatientSuggestions(matches.slice(0, 5));
-      setShowSuggestions(true);
+    if (patientSearchTimerRef.current) clearTimeout(patientSearchTimerRef.current);
+    const trimmed = val.trim();
+    if (trimmed.length >= 2) {
+      patientSearchTimerRef.current = setTimeout(() => {
+        searchPatients(trimmed, 5)
+          .then((matches) => {
+            setPatientSuggestions(matches.slice(0, 5));
+            setShowSuggestions(true);
+          })
+          .catch(() => {
+            setPatientSuggestions([]);
+          });
+      }, 200);
     } else {
+      setPatientSuggestions([]);
       setShowSuggestions(false);
     }
   };

@@ -9,12 +9,28 @@ if (!convexUrl) {
 }
 const convex = new ConvexHttpClient(convexUrl);
 
-const formatPatient = (p: any): Patient => ({
-    ...p,
-    id: p._id,
-    age: Number(p.age),
-    reference_number: (p.reference_number || '').replace(/^CH/i, 'CRX'),
-});
+const formatPatient = (p: any): Patient => {
+    const {
+        search_terms: _st,
+        name_lower: _nl,
+        identity_hash: _ih,
+        ...clean
+    } = p || {};
+    return {
+        ...clean,
+        id: p._id,
+        age: Number(p.age),
+        reference_number: (p.reference_number || '').replace(/^CH/i, 'CRX'),
+    };
+};
+
+const clearPatientsCache = () => {
+    if (typeof window === 'undefined') return;
+    try {
+        localStorage.removeItem(PATIENTS_CACHE_KEY);
+        localStorage.removeItem(LEGACY_PATIENTS_CACHE_KEY);
+    } catch {}
+};
 
 export const migratePatientsToCRX = async () => {
     try {
@@ -43,11 +59,7 @@ export const createPatient = async (patient: Omit<Patient, 'id' | 'created_at' |
         email: (patient as any).email,
         whatsapp_number: (patient as any).whatsapp_number,
     });
-    if (typeof window !== 'undefined') {
-        try {
-            localStorage.removeItem(PATIENTS_CACHE_KEY);
-        } catch {}
-    }
+    clearPatientsCache();
     return data;
 }
 
@@ -86,12 +98,15 @@ export const getOrCreatePatient = async (patient: Omit<Patient, 'id' | 'created_
     return formatPatient(newPatient!);
 }
 
-const PATIENTS_CACHE_KEY = 'all_v2_cortex_patients_cache_v1';
+const LEGACY_PATIENTS_CACHE_KEY = 'all_v2_cortex_patients_cache_v1';
+const PATIENTS_CACHE_KEY = 'all_v3_cortex_patients_cache_v1';
 const PATIENTS_CACHE_TTL = 15 * 60 * 1000; // 15 minutes cache
+let inFlightPatientsFetch: Promise<Patient[]> | null = null;
 
 export const getPatients = async (forceRefresh = false): Promise<Patient[]> => {
     if (!forceRefresh && typeof window !== 'undefined') {
         try {
+            localStorage.removeItem(LEGACY_PATIENTS_CACHE_KEY);
             const cached = localStorage.getItem(PATIENTS_CACHE_KEY);
             if (cached) {
                 const { timestamp, data } = JSON.parse(cached);
@@ -101,24 +116,37 @@ export const getPatients = async (forceRefresh = false): Promise<Patient[]> => {
             }
         } catch {}
     }
-    const data: any[] = [];
-    let cursor: string | null = null;
-    let isDone = false;
-    while (!isDone) {
-        const page: any = await convex.query(api.patients.listPage, {
-            paginationOpts: { cursor, numItems: 100 },
-        });
-        data.push(...page.page);
-        cursor = page.continueCursor;
-        isDone = page.isDone;
+
+    if (!forceRefresh && inFlightPatientsFetch) {
+        return inFlightPatientsFetch;
     }
-    const formatted = data.map(formatPatient);
-    if (typeof window !== 'undefined') {
-        try {
-            localStorage.setItem(PATIENTS_CACHE_KEY, JSON.stringify({ timestamp: Date.now(), data: formatted }));
-        } catch {}
-    }
-    return formatted;
+
+    const fetchAll = async (): Promise<Patient[]> => {
+        const data: any[] = [];
+        let cursor: string | null = null;
+        let isDone = false;
+        while (!isDone) {
+            const page: any = await convex.query(api.patients.listPage, {
+                paginationOpts: { cursor, numItems: 100 },
+            });
+            data.push(...page.page);
+            cursor = page.continueCursor;
+            isDone = page.isDone;
+        }
+        const formatted = data.map(formatPatient);
+        if (typeof window !== 'undefined') {
+            try {
+                localStorage.setItem(PATIENTS_CACHE_KEY, JSON.stringify({ timestamp: Date.now(), data: formatted }));
+            } catch {}
+        }
+        return formatted;
+    };
+
+    const promise = fetchAll().finally(() => {
+        inFlightPatientsFetch = null;
+    });
+    inFlightPatientsFetch = promise;
+    return promise;
 };
 
 export const getPatientById = async (id: string): Promise<Patient | null> => {
@@ -132,6 +160,7 @@ export const updatePatient = async (id: string, updates: Partial<Omit<Patient, '
         updateData.age = String(updates.age);
     }
     const data = await convex.mutation(api.patients.update, updateData);
+    clearPatientsCache();
     return formatPatient(data);
 };
 
@@ -141,13 +170,28 @@ export const deletePatient = async (id: string) => {
         return true;
     }
     await convex.mutation(api.patients.remove, { id: id as any });
+    clearPatientsCache();
     return true;
 };
 
-export const searchPatients = async (searchTerm: string): Promise<Patient[]> => {
-    if (!searchTerm) return [];
-    const data = await convex.query(api.patients.search, { searchTerm });
+export const searchPatients = async (
+    searchTerm: string,
+    limit: number = 15,
+    includeLastVisit: boolean = false
+): Promise<Patient[]> => {
+    if (!searchTerm || !searchTerm.trim()) return [];
+    const data = await convex.query(api.patients.search, {
+        searchTerm: searchTerm.trim(),
+        limit,
+        includeLastVisit,
+    });
     return data.map(formatPatient);
+};
+
+export const getPhoneRefMap = async (phones: string[]): Promise<Record<string, string>> => {
+    const uniquePhones = Array.from(new Set(phones.map((p) => p.trim()).filter(Boolean)));
+    if (uniquePhones.length === 0) return {};
+    return await convex.query(api.patients.getPhoneRefMap, { phones: uniquePhones });
 };
 
 export const getPatientByReference = async (referenceNumber: string): Promise<Patient | null> => {

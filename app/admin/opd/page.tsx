@@ -32,8 +32,9 @@ import {
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { hospitalConfig } from "@/config/hospital";
-import { createPatient, getPatients, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
+import { createPatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
 import { Patient } from "@/types/patient";
+import { PatientSearchIndex } from "@/lib/patientSearchIndex";
 import PatientSearchInput from "@/components/PatientSearchInput";
 import { getPrescriptionsByPatient } from "@/services/prescription";
 import { getBillByPrescriptionId } from "@/services/bills";
@@ -488,13 +489,30 @@ export default function OPDManagementPage() {
     temperature: "",
   });
 
+  const [directorySearch, setDirectorySearch] = useState<string>("");
+  const [debouncedDirectorySearch, setDebouncedDirectorySearch] = useState<string>("");
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedDirectorySearch(directorySearch), 200);
+    return () => clearTimeout(t);
+  }, [directorySearch]);
+
   const liveTodayAppointments = useQuery(api.appointments.getByDate, { date: todayStr });
   const liveSelectedDateAppointments = useQuery(
     api.appointments.getByDate,
     selectedApptDate !== todayStr ? { date: selectedApptDate } : "skip"
   );
   const allAppointments = liveTodayAppointments;
-  const convexPatients = useQuery(api.patients.list, activeTab === "directory" ? { limit: 100 } : "skip");
+  const convexPatients = useQuery(
+    api.patients.list,
+    activeTab === "directory" && debouncedDirectorySearch.trim().length === 0 ? { limit: 100 } : "skip"
+  );
+  const directorySearchResults = useQuery(
+    api.patients.search,
+    activeTab === "directory" && debouncedDirectorySearch.trim().length >= 1
+      ? { searchTerm: debouncedDirectorySearch.trim(), limit: 50 }
+      : "skip"
+  );
   const allBills = useQuery(api.bills.list, { startDate: todayStr });
   const updateAppointmentMutation = useMutation(api.appointments.update);
 
@@ -784,29 +802,102 @@ export default function OPDManagementPage() {
     );
   };
 
-  // Patient directory cache
-  const [allPatients, setAllPatients] = useState<Patient[]>([]);
-  const [loadingPatients, setLoadingPatients] = useState<boolean>(false);
-  const [directorySearch, setDirectorySearch] = useState<string>("");
+  // Patient directory: show bounded live query immediately, and hydrate full directory
+  // (using the 15-min lean cache) ONLY when the Directory tab is actually opened.
+  const [fullDirectoryPatients, setFullDirectoryPatients] = useState<Patient[] | null>(null);
+  const [loadingFullDirectory, setLoadingFullDirectory] = useState<boolean>(false);
 
-  // Real-time combined patient directory for instant autofill & search (like medicines)
-  const combinedPatients: Patient[] = useMemo(() => {
-    if (convexPatients && convexPatients.length > 0) {
-      return convexPatients.map((p: any) => ({
-        id: p._id,
-        name: p.name,
-        age: Number(p.age) || 0,
-        sex: p.sex,
-        phone_number: p.phone_number,
-        reference_number: (p.reference_number || "").replace(/^CH/i, "CRX"),
-        address: p.address,
-        email: p.email,
-        whatsapp_number: p.whatsapp_number,
-        created_at: p._creationTime ? new Date(p._creationTime).toISOString() : undefined,
-      }));
+  useEffect(() => {
+    if (activeTab !== "directory" || fullDirectoryPatients !== null) return;
+    let cancelled = false;
+    setLoadingFullDirectory(true);
+    getPatients()
+      .then((data) => {
+        if (!cancelled) setFullDirectoryPatients(data || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingFullDirectory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, fullDirectoryPatients]);
+
+  const formatRawPatient = (p: any): Patient => ({
+    id: p._id,
+    name: p.name,
+    age: Number(p.age) || 0,
+    sex: p.sex,
+    phone_number: p.phone_number,
+    reference_number: (p.reference_number || "").replace(/^CH/i, "CRX"),
+    address: p.address,
+    email: p.email,
+    whatsapp_number: p.whatsapp_number,
+    created_at: p._creationTime ? new Date(p._creationTime).toISOString() : undefined,
+  });
+
+  const fullDirectoryIndex = useMemo(() => {
+    if (!fullDirectoryPatients || fullDirectoryPatients.length === 0) return null;
+    return new PatientSearchIndex(fullDirectoryPatients);
+  }, [fullDirectoryPatients]);
+
+  const isDirectorySearching = debouncedDirectorySearch.trim().length >= 1;
+  const loadingPatients =
+    activeTab === "directory" &&
+    (isDirectorySearching
+      ? fullDirectoryPatients === null && directorySearchResults === undefined
+      : fullDirectoryPatients === null && convexPatients === undefined && loadingFullDirectory);
+
+  const [directoryPage, setDirectoryPage] = useState<number>(1);
+  const DIRECTORY_PAGE_SIZE = 25;
+
+  useEffect(() => {
+    setDirectoryPage(1);
+  }, [debouncedDirectorySearch]);
+
+  const directoryPatients: Patient[] = useMemo(() => {
+    if (fullDirectoryPatients !== null) {
+      if (!isDirectorySearching) return fullDirectoryPatients;
+      return fullDirectoryIndex
+        ? fullDirectoryIndex.search(debouncedDirectorySearch, { limit: fullDirectoryPatients.length })
+        : fullDirectoryPatients;
     }
-    return allPatients;
-  }, [convexPatients, allPatients]);
+    if (isDirectorySearching) {
+      return (directorySearchResults || []).map(formatRawPatient);
+    }
+    if (!convexPatients || !Array.isArray(convexPatients)) return [];
+    return convexPatients.map(formatRawPatient);
+  }, [
+    fullDirectoryPatients,
+    fullDirectoryIndex,
+    isDirectorySearching,
+    debouncedDirectorySearch,
+    directorySearchResults,
+    convexPatients,
+  ]);
+
+  const directoryTotalPages = Math.max(1, Math.ceil(directoryPatients.length / DIRECTORY_PAGE_SIZE));
+  const safeDirectoryPage = Math.min(directoryPage, directoryTotalPages);
+  const visibleDirectoryPatients = useMemo(() => {
+    const start = (safeDirectoryPage - 1) * DIRECTORY_PAGE_SIZE;
+    return directoryPatients.slice(start, start + DIRECTORY_PAGE_SIZE);
+  }, [directoryPatients, safeDirectoryPage]);
+
+  const visibleDirectoryVisitItems = useMemo(() => {
+    return visibleDirectoryPatients.map((pt, idx) => ({
+      key: String(pt.id || `${pt.phone_number}_${idx}`),
+      uhid: pt.reference_number || undefined,
+      phone: pt.phone_number || undefined,
+    }));
+  }, [visibleDirectoryPatients]);
+
+  const directoryLastVisits = useQuery(
+    api.prescriptions.getLastVisitsForPatients,
+    activeTab === "directory" && visibleDirectoryVisitItems.length > 0
+      ? { items: visibleDirectoryVisitItems }
+      : "skip"
+  );
 
   // Registration Form State (Consultation charge moved to Billing per hospital workflow)
   const [formData, setFormData] = useState({
@@ -845,14 +936,24 @@ export default function OPDManagementPage() {
             // Immediate synchronous deduplication so UI never flashes duplicate records
             const rawDeduped = deduplicateOpdQueue(parsed);
 
-            let dbPatients: any[] = [];
-            try {
-              dbPatients = await getPatients();
-            } catch (_) { }
-
-            const phoneToRef = new Map(
-              dbPatients.map((p) => [p.phone_number?.trim(), p.reference_number?.replace(/^CH/i, "CRX")])
+            // Only query B+ tree `by_phone` for queue items missing a valid CRX UHID
+            const phonesNeedingRef = Array.from(
+              new Set(
+                rawDeduped
+                  .filter((item: any) => {
+                    const u = (item.uhid || "").trim().toUpperCase();
+                    return (!u || u.startsWith("CH")) && item.phone?.trim();
+                  })
+                  .map((item: any) => item.phone.trim())
+              )
             );
+            let phoneToRef = new Map<string, string>();
+            if (phonesNeedingRef.length > 0) {
+              try {
+                const refObj = await getPhoneRefMap(phonesNeedingRef);
+                phoneToRef = new Map(Object.entries(refObj));
+              } catch (_) { }
+            }
 
             let changed = rawDeduped.length !== parsed.length;
             const updated = rawDeduped.map((item: any) => {
@@ -1004,29 +1105,6 @@ export default function OPDManagementPage() {
       console.error("Failed to save OPD queue to storage:", e);
     }
   };
-
-  // Fetch registered patients for directory
-  const loadPatients = async () => {
-    setLoadingPatients(true);
-    try {
-      const data = await getPatients();
-      setAllPatients(data || []);
-    } catch (err) {
-      console.error("Failed to load patients:", err);
-    } finally {
-      setLoadingPatients(false);
-    }
-  };
-
-  useEffect(() => {
-    loadPatients();
-  }, []);
-
-  useEffect(() => {
-    if (activeTab === "directory") {
-      loadPatients();
-    }
-  }, [activeTab]);
 
   // Auto-fill all patient fields when selecting an existing patient (like medicine autofill)
   const handleAutoFillPatient = (existing: Patient) => {
@@ -2637,7 +2715,7 @@ export default function OPDManagementPage() {
                     searchType="phone"
                     onChange={(val) => setFormData({ ...formData, phone: val.replace(/\D/g, "").slice(0, 10) })}
                     onSelectPatient={handleAutoFillPatient}
-                    patients={combinedPatients}
+                    useServerSearch
                     placeholder="10-digit mobile number"
                     required
                   />
@@ -2665,7 +2743,7 @@ export default function OPDManagementPage() {
                     searchType="name"
                     onChange={(val) => setFormData({ ...formData, name: val })}
                     onSelectPatient={handleAutoFillPatient}
-                    patients={combinedPatients}
+                    useServerSearch
                     placeholder="Enter or search patient name..."
                     required
                   />
@@ -2937,57 +3015,99 @@ export default function OPDManagementPage() {
               <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
               Loading patient directory...
             </div>
-          ) : allPatients.length === 0 ? (
+          ) : directoryPatients.length === 0 ? (
             <div className="py-12 text-center text-slate-500 text-sm">No registered patients found.</div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold">
-                    <th className="py-3 px-4">UHID</th>
-                    <th className="py-3 px-4">Patient Name</th>
-                    <th className="py-3 px-4">Age / Sex</th>
-                    <th className="py-3 px-4">Mobile</th>
-                    <th className="py-3 px-4">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {allPatients
-                    .filter((p) => {
-                      if (!directorySearch.trim()) return true;
-                      const s = directorySearch.toLowerCase();
+            <div className="space-y-3">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold">
+                      <th className="py-3 px-4">UHID</th>
+                      <th className="py-3 px-4">Patient Name</th>
+                      <th className="py-3 px-4">Age / Sex</th>
+                      <th className="py-3 px-4">Mobile</th>
+                      <th className="py-3 px-4">Last Visit</th>
+                      <th className="py-3 px-4">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleDirectoryPatients.map((pt, idx) => {
+                      const visitKey = String(pt.id || `${pt.phone_number}_${idx}`);
+                      const lastVisit = directoryLastVisits?.[visitKey];
                       return (
-                        p.name.toLowerCase().includes(s) ||
-                        p.phone_number.includes(s) ||
-                        (p.reference_number && p.reference_number.toLowerCase().includes(s))
+                        <tr key={visitKey} className="hover:bg-slate-50/80 transition">
+                          <td className="py-3 px-4 font-mono font-bold text-slate-700">
+                            {pt.reference_number || "—"}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-900">{pt.name}</td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {pt.age ? `${pt.age} Y` : "—"} / {pt.sex || "—"}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-700">
+                            <div>{pt.phone_number}</div>
+                            {pt.email && <div className="text-[10px] text-slate-400 font-sans">{pt.email}</div>}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {lastVisit?.date ? (
+                              <div>
+                                <div className="font-semibold text-slate-800">{formatDate(lastVisit.date)}</div>
+                                {lastVisit.doctor && (
+                                  <div className="text-[10px] text-slate-400">{lastVisit.doctor}</div>
+                                )}
+                              </div>
+                            ) : directoryLastVisits === undefined ? (
+                              <span className="text-slate-400">...</span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectFromDirectory(pt)}
+                              className="px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg font-bold text-xs transition"
+                            >
+                              + OPD Re-Visit
+                            </button>
+                          </td>
+                        </tr>
                       );
-                    })
-                    .map((pt) => (
-                      <tr key={pt.id || pt.phone_number} className="hover:bg-slate-50/80 transition">
-                        <td className="py-3 px-4 font-mono font-bold text-slate-700">
-                          {pt.reference_number || "—"}
-                        </td>
-                        <td className="py-3 px-4 font-bold text-slate-900">{pt.name}</td>
-                        <td className="py-3 px-4 text-slate-600">
-                          {pt.age ? `${pt.age} Y` : "—"} / {pt.sex || "—"}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-700">
-                          <div>{pt.phone_number}</div>
-                          {pt.email && <div className="text-[10px] text-slate-400 font-sans">{pt.email}</div>}
-                        </td>
-                        <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            onClick={() => handleSelectFromDirectory(pt)}
-                            className="px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg font-bold text-xs transition"
-                          >
-                            + OPD Re-Visit
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {directoryPatients.length > DIRECTORY_PAGE_SIZE && (
+                <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
+                  <span>
+                    Showing {(safeDirectoryPage - 1) * DIRECTORY_PAGE_SIZE + 1}–
+                    {Math.min(safeDirectoryPage * DIRECTORY_PAGE_SIZE, directoryPatients.length)} of{" "}
+                    {directoryPatients.length} patients
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeDirectoryPage <= 1}
+                      onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <span className="font-semibold text-slate-700">
+                      Page {safeDirectoryPage} / {directoryTotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeDirectoryPage >= directoryTotalPages}
+                      onClick={() => setDirectoryPage((p) => Math.min(directoryTotalPages, p + 1))}
+                      className="px-2.5 py-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

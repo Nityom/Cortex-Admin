@@ -37,7 +37,7 @@ import {
   isPrescriptionMedicineItem,
 } from "@/services/bills";
 import { paymentTransactionService } from "@/services/payment-transactions";
-import { getPatients, getPatientByPhoneNumber } from "@/services/patients";
+import { getPatientByPhoneNumber } from "@/services/patients";
 import { getPrescriptionsByPatient } from "@/services/prescription";
 import { Patient } from "@/types/patient";
 import { hospitalConfig, calculateDoctorConsultationFee, resolveDoctorFeeConfig } from "@/config/hospital";
@@ -331,24 +331,6 @@ export default function HospitalBillingPage() {
       return [...prev, { id: "consult_" + Date.now(), name: isFollowUp ? `Follow-up Consultation (${doc})` : `Consultation Fee (${doc})`, category: "Consultation", unitPrice: fee, quantity: 1, total: fee }];
     });
   };
-
-  // Patients Cache for auto-lookup
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [loadingPatients, setLoadingPatients] = useState<boolean>(false);
-
-  useEffect(() => {
-    (async () => {
-      setLoadingPatients(true);
-      try {
-        const data = await getPatients();
-        setPatients(data || []);
-      } catch (e) {
-        console.error("Error fetching patients:", e);
-      } finally {
-        setLoadingPatients(false);
-      }
-    })();
-  }, []);
 
   // ─────────────────────────────────────────────────────────────
   // 1. OPD BILLING STATE

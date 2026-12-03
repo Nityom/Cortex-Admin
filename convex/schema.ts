@@ -53,16 +53,20 @@ export default defineSchema({
   patients: defineTable({
     reference_number: v.string(),
     name: v.string(),
+    name_lower: v.optional(v.string()),
     age: v.string(),
     sex: v.union(v.literal("Male"), v.literal("Female"), v.literal("Other")),
     phone_number: v.string(),
     address: v.optional(v.string()),
     email: v.optional(v.string()),
     whatsapp_number: v.optional(v.string()),
+    identity_hash: v.optional(v.string()),
     search_terms: v.optional(v.string()),
   })
     .index("by_phone", ["phone_number"])
     .index("by_reference", ["reference_number"])
+    .index("by_name_lower", ["name_lower"])
+    .index("by_identity_hash", ["identity_hash"])
     .searchIndex("search_name", {
       searchField: "name",
     })

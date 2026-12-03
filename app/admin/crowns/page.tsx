@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { crownCuttingService } from '@/services/registers';
-import { getPatients } from '@/services/patients';
+import { searchPatients } from '@/services/patients';
 import { CrownCuttingRecord, CrownStatusCategory } from '@/types/registers';
 import { Patient } from '@/types/patient';
 import { useIsAdmin } from '@/hooks/use-is-admin';
@@ -46,7 +46,7 @@ export default function CrownManagementPage() {
   const { isAdmin } = useIsAdmin();
   const [loading, setLoading] = useState<boolean>(true);
   const [crowns, setCrowns] = useState<CrownCuttingRecord[]>([]);
-  const [patients, setPatients] = useState<Patient[]>([]);
+  const patientSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [crownTypeFilter, setCrownTypeFilter] = useState<'ALL' | 'PFM' | 'ZIRCONIA'>('ALL');
@@ -88,9 +88,10 @@ export default function CrownManagementPage() {
     notes: '',
   });
 
-  // Fetch Patients for autocomplete
   useEffect(() => {
-    getPatients().then((data) => setPatients(data || [])).catch(() => {});
+    return () => {
+      if (patientSearchTimerRef.current) clearTimeout(patientSearchTimerRef.current);
+    };
   }, []);
 
   const fetchCrowns = useCallback(async () => {
@@ -203,17 +204,21 @@ export default function CrownManagementPage() {
 
   const handlePatientQueryChange = (val: string) => {
     setPatientSearchQuery(val);
-    if (val.trim()) {
-      const q = val.toLowerCase();
-      const matches = patients.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.phone_number.includes(q) ||
-          (p.reference_number && p.reference_number.toLowerCase().includes(q))
-      );
-      setPatientSuggestions(matches.slice(0, 5));
-      setShowSuggestions(true);
+    if (patientSearchTimerRef.current) clearTimeout(patientSearchTimerRef.current);
+    const trimmed = val.trim();
+    if (trimmed.length >= 2) {
+      patientSearchTimerRef.current = setTimeout(() => {
+        searchPatients(trimmed, 5)
+          .then((matches) => {
+            setPatientSuggestions(matches.slice(0, 5));
+            setShowSuggestions(true);
+          })
+          .catch(() => {
+            setPatientSuggestions([]);
+          });
+      }, 200);
     } else {
+      setPatientSuggestions([]);
       setShowSuggestions(false);
     }
   };

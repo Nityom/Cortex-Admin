@@ -3,8 +3,43 @@ import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 
-// Store every normalized substring as a search token. This lets the full-text
-// index serve legacy "contains" searches without scanning the patients table.
+const normalizeNameForIndex = (name: string) =>
+    name.trim().toLowerCase().replace(/\s+/g, " ");
+
+const normalizeNameForHash = (name: string) =>
+    name.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "").replace(/[^a-z0-9]/g, "");
+
+const normalizePhoneForHash = (phone: string) => {
+    const digits = phone.replace(/\D/g, "");
+    return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
+// Deterministic 64-bit (dual 32-bit FNV-1a) hash for O(log N) indexed identity lookups.
+const fnv1a64Hex = (input: string): string => {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < input.length; i++) {
+        const c = input.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= (c + i) & 0xff;
+        h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+};
+
+const computeIdentityHash = (phone: string, name: string) =>
+    fnv1a64Hex(`${normalizePhoneForHash(phone)}_${normalizeNameForHash(name)}`);
+
+// Strip bulky/internal indexing fields before sending patient docs to clients.
+const stripInternalPatientFields = <T extends Record<string, any> | null>(doc: T): T => {
+    if (!doc) return doc;
+    const { search_terms: _st, name_lower: _nl, identity_hash: _ih, ...rest } = doc;
+    return rest as T;
+};
+
+// Store normalized substring tokens in the separate `patient_search` table so
+// the `patients` table stays compact and `patients.listPage` has minimal DB I/O.
 const buildSearchTerms = (name: string, phone: string, reference: string) => {
     const source = `${name}${phone}${reference}`.toLowerCase().replace(/[^a-z0-9]/g, "");
     const terms = new Set<string>();
@@ -16,7 +51,7 @@ const buildSearchTerms = (name: string, phone: string, reference: string) => {
     return Array.from(terms).join(" ");
 };
 
-// Dual-write the new index while the existing patient search remains active.
+// Dual-write the isolated search table while keeping `patients` lean.
 async function syncPatientSearch(ctx: MutationCtx, id: Id<"patients">, terms: string) {
     const existing = await ctx.db.query("patient_search")
         .withIndex("by_patient", (q) => q.eq("patient_id", id)).first();
@@ -49,12 +84,16 @@ export const create = mutation({
 
         if (existingPatient) {
             const patches: Record<string, any> = {};
-            if (!existingPatient.search_terms) {
-                patches.search_terms = buildSearchTerms(
-                    existingPatient.name,
-                    existingPatient.phone_number,
-                    existingPatient.reference_number || ""
-                );
+            const expectedNameLower = normalizeNameForIndex(existingPatient.name);
+            const expectedHash = computeIdentityHash(existingPatient.phone_number, existingPatient.name);
+            if (existingPatient.search_terms !== undefined) {
+                patches.search_terms = undefined;
+            }
+            if (existingPatient.name_lower !== expectedNameLower) {
+                patches.name_lower = expectedNameLower;
+            }
+            if (existingPatient.identity_hash !== expectedHash) {
+                patches.identity_hash = expectedHash;
             }
             if (args.email && args.email.trim() && args.email.trim() !== existingPatient.email) {
                 patches.email = args.email.trim();
@@ -100,13 +139,14 @@ export const create = mutation({
         const newPatientId = await ctx.db.insert("patients", {
             reference_number,
             name: args.name,
+            name_lower: normalizeNameForIndex(args.name),
             age: args.age,
             sex: args.sex,
             phone_number: args.phone_number,
             address: args.address,
             email: args.email,
             whatsapp_number: args.whatsapp_number,
-            search_terms: buildSearchTerms(args.name, args.phone_number, reference_number),
+            identity_hash: computeIdentityHash(args.phone_number, args.name),
         });
         await syncPatientSearch(ctx, newPatientId, buildSearchTerms(args.name, args.phone_number, reference_number));
         return newPatientId;
@@ -145,7 +185,9 @@ export const migratePrefixToCRX = mutation({
                 const newRef = p.reference_number.replace(/^CH/i, "CRX");
                 await ctx.db.patch(p._id, {
                     reference_number: newRef,
-                    search_terms: buildSearchTerms(p.name, p.phone_number, newRef),
+                    name_lower: normalizeNameForIndex(p.name),
+                    identity_hash: computeIdentityHash(p.phone_number, p.name),
+                    search_terms: undefined,
                 });
                 await syncPatientSearch(ctx, p._id, buildSearchTerms(p.name, p.phone_number, newRef));
             }
@@ -154,30 +196,49 @@ export const migratePrefixToCRX = mutation({
     },
 });
 
-// Run repeatedly with the returned cursor until done is true to backfill the
-// substring index for existing patients in bounded batches.
-export const backfillSearchTerms = mutation({
+// Run repeatedly with the returned cursor until done is true to strip the legacy
+// multi-KB `search_terms` blob from `patients`, backfill B+ tree/hash keys, and
+// populate the isolated `patient_search` table.
+export const stripLegacySearchTerms = mutation({
     args: { cursor: v.optional(v.string()) },
     handler: async (ctx, args) => {
         const page = await ctx.db.query("patients").order("asc").paginate({
             numItems: 100,
             cursor: args.cursor ?? null,
         });
+        let stripped = 0;
         for (const patient of page.page) {
-            await ctx.db.patch(patient._id, {
-                search_terms: buildSearchTerms(
-                    patient.name,
-                    patient.phone_number,
-                    patient.reference_number || ""
-                ),
-            });
+            const expectedNameLower = normalizeNameForIndex(patient.name);
+            const expectedHash = computeIdentityHash(patient.phone_number, patient.name);
+            const patches: Record<string, any> = {};
+            if (patient.search_terms !== undefined) {
+                patches.search_terms = undefined;
+                stripped++;
+            }
+            if (patient.name_lower !== expectedNameLower) {
+                patches.name_lower = expectedNameLower;
+            }
+            if (patient.identity_hash !== expectedHash) {
+                patches.identity_hash = expectedHash;
+            }
+            if (Object.keys(patches).length > 0) {
+                await ctx.db.patch(patient._id, patches);
+            }
+            const existingSearch = await ctx.db.query("patient_search")
+                .withIndex("by_patient", (q) => q.eq("patient_id", patient._id)).first();
+            if (!existingSearch) {
+                await ctx.db.insert("patient_search", {
+                    patient_id: patient._id,
+                    search_terms: buildSearchTerms(patient.name, patient.phone_number, patient.reference_number || ""),
+                });
+            }
         }
-        return { done: page.isDone, cursor: page.continueCursor, updated: page.page.length };
+        return { done: page.isDone, cursor: page.continueCursor, processed: page.page.length, stripped };
     },
 });
 
-// Safe to rerun: each batch creates or refreshes index entries without removing
-// the legacy search field. Complete and verify all batches before switching reads.
+// Safe to rerun: refreshes isolated `patient_search` entries and populates
+// B+ tree/hash keys while stripping legacy `search_terms` from `patients`.
 export const backfillPatientSearchIndex = mutation({
     args: { cursor: v.optional(v.string()) },
     handler: async (ctx, args) => {
@@ -186,6 +247,11 @@ export const backfillPatientSearchIndex = mutation({
             cursor: args.cursor ?? null,
         });
         for (const patient of page.page) {
+            await ctx.db.patch(patient._id, {
+                name_lower: normalizeNameForIndex(patient.name),
+                identity_hash: computeIdentityHash(patient.phone_number, patient.name),
+                search_terms: undefined,
+            });
             await syncPatientSearch(ctx, patient._id,
                 buildSearchTerms(patient.name, patient.phone_number, patient.reference_number || ""));
         }
@@ -201,54 +267,77 @@ export const verifyPatientSearchIndex = query({
         });
         let missing = 0;
         let outdated = 0;
+        let legacyBlobs = 0;
         for (const patient of page.page) {
+            if (patient.search_terms !== undefined) legacyBlobs++;
             const entry = await ctx.db.query("patient_search")
                 .withIndex("by_patient", (q) => q.eq("patient_id", patient._id)).first();
             if (!entry) missing++;
             else if (entry.search_terms !== buildSearchTerms(patient.name, patient.phone_number, patient.reference_number || "")) outdated++;
         }
-        return { done: page.isDone, cursor: page.continueCursor, checked: page.page.length, missing, outdated };
+        return { done: page.isDone, cursor: page.continueCursor, checked: page.page.length, missing, outdated, legacyBlobs };
     },
 });
 
 export const getByPhoneAndName = query({
     args: { phone_number: v.string(), name: v.optional(v.string()) },
     handler: async (ctx, args) => {
+        if (args.name && args.name.trim()) {
+            const hash = computeIdentityHash(args.phone_number, args.name);
+            const hashedMatch = await ctx.db
+                .query("patients")
+                .withIndex("by_identity_hash", (q) => q.eq("identity_hash", hash))
+                .first();
+            if (hashedMatch) return stripInternalPatientFields(hashedMatch);
+        }
+
         const candidates = await ctx.db
             .query("patients")
             .withIndex("by_phone", (q) => q.eq("phone_number", args.phone_number))
             .collect();
         if (candidates.length === 0) return null;
-        if (!args.name || !args.name.trim()) return candidates[0];
-        const cleanName = args.name.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "").replace(/[^a-z0-9]/g, "");
-        return candidates.find((p) => {
-            const pName = p.name.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "").replace(/[^a-z0-9]/g, "");
+        if (!args.name || !args.name.trim()) return stripInternalPatientFields(candidates[0]);
+        const cleanName = normalizeNameForHash(args.name);
+        const match = candidates.find((p) => {
+            const pName = normalizeNameForHash(p.name);
             return pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName);
         }) || null;
+        return stripInternalPatientFields(match);
     },
 });
 
 export const getByPhoneNumber = query({
     args: { phone_number: v.string(), name: v.optional(v.string()) },
     handler: async (ctx, args) => {
+        if (args.name && args.name.trim()) {
+            const hash = computeIdentityHash(args.phone_number, args.name);
+            const hashedMatch = await ctx.db
+                .query("patients")
+                .withIndex("by_identity_hash", (q) => q.eq("identity_hash", hash))
+                .first();
+            if (hashedMatch) return stripInternalPatientFields(hashedMatch);
+        }
+
         const candidates = await ctx.db
             .query("patients")
             .withIndex("by_phone", (q) => q.eq("phone_number", args.phone_number))
             .collect();
         if (candidates.length === 0) return null;
-        if (!args.name || !args.name.trim()) return candidates[0];
-        const cleanName = args.name.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "").replace(/[^a-z0-9]/g, "");
-        return candidates.find((p) => {
-            const pName = p.name.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "").replace(/[^a-z0-9]/g, "");
+        if (!args.name || !args.name.trim()) return stripInternalPatientFields(candidates[0]);
+        const cleanName = normalizeNameForHash(args.name);
+        const match = candidates.find((p) => {
+            const pName = normalizeNameForHash(p.name);
             return pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName);
         }) || candidates[0];
+        return stripInternalPatientFields(match);
     },
 });
 
 export const getById = query({
     args: { id: v.id("patients") },
     handler: async (ctx, args) => {
-        return await ctx.db.get(args.id);
+        const doc = await ctx.db.get(args.id);
+        return stripInternalPatientFields(doc);
     },
 });
 
@@ -259,27 +348,50 @@ export const getByReference = query({
             .query("patients")
             .withIndex("by_reference", (q) => q.eq("reference_number", args.reference_number))
             .first();
-        if (exact) return exact;
+        if (exact) return stripInternalPatientFields(exact);
 
         const normalized = args.reference_number.trim().toUpperCase().replace(/^CH/i, 'CRX');
         const alt1 = await ctx.db
             .query("patients")
             .withIndex("by_reference", (q) => q.eq("reference_number", normalized))
             .first();
-        if (alt1) return alt1;
+        if (alt1) return stripInternalPatientFields(alt1);
 
         const chAlt = normalized.replace(/^CRX/i, 'CH');
         const alt2 = await ctx.db
             .query("patients")
             .withIndex("by_reference", (q) => q.eq("reference_number", chAlt))
             .first();
-        if (alt2) return alt2;
+        if (alt2) return stripInternalPatientFields(alt2);
 
         const all = await ctx.db.query("patients").order("desc").take(100);
-        return all.find((p) => {
+        const found = all.find((p) => {
             const pRef = (p.reference_number || "").trim().toUpperCase().replace(/^CH/i, 'CRX');
             return pRef === normalized;
         }) || null;
+        return stripInternalPatientFields(found);
+    },
+});
+
+export const getPhoneRefMap = query({
+    args: { phones: v.array(v.string()) },
+    handler: async (ctx, args) => {
+        const uniquePhones = Array.from(
+            new Set(args.phones.map((p) => p.trim()).filter(Boolean))
+        ).slice(0, 100);
+        const result: Record<string, string> = {};
+        await Promise.all(
+            uniquePhones.map(async (phone) => {
+                const match = await ctx.db
+                    .query("patients")
+                    .withIndex("by_phone", (q) => q.eq("phone_number", phone))
+                    .first();
+                if (match?.reference_number) {
+                    result[phone] = match.reference_number.replace(/^CH/i, "CRX");
+                }
+            })
+        );
+        return result;
     },
 });
 
@@ -287,76 +399,211 @@ export const list = query({
     args: { limit: v.optional(v.number()) },
     handler: async (ctx, args) => {
         const limit = args.limit && args.limit > 0 ? args.limit : 100;
-        return await ctx.db.query("patients").order("desc").take(limit);
+        const rows = await ctx.db.query("patients").order("desc").take(limit);
+        return rows.map((row) => stripInternalPatientFields(row));
     },
 });
 
 export const listPage = query({
     args: { paginationOpts: paginationOptsValidator },
     handler: async (ctx, args) => {
-        return await ctx.db.query("patients").order("desc").paginate(args.paginationOpts);
+        const page = await ctx.db.query("patients").order("desc").paginate(args.paginationOpts);
+        return {
+            ...page,
+            page: page.page.map((row) => stripInternalPatientFields(row)),
+        };
     },
 });
 
 export const search = query({
-    args: { searchTerm: v.string(), limit: v.optional(v.number()) },
+    args: {
+        searchTerm: v.string(),
+        limit: v.optional(v.number()),
+        includeLastVisit: v.optional(v.boolean()),
+    },
     handler: async (ctx, args) => {
         const limit = Math.max(1, Math.min(50, Math.floor(args.limit ?? 50)));
+        const attachLastVisits = async (rows: any[]) => {
+            if (!args.includeLastVisit || rows.length === 0) return rows;
+            const targetRows = rows.slice(0, 15);
+            const enriched = await Promise.all(
+                targetRows.map(async (row) => {
+                    const uhid = (row.reference_number || "").trim().toUpperCase();
+                    let latestRx: any = null;
+                    if (uhid) {
+                        const altRef = uhid.startsWith("CH")
+                            ? uhid.replace(/^CH/i, "CRX")
+                            : uhid.replace(/^CRX/i, "CH");
+                        const refs = altRef === uhid ? [uhid] : [uhid, altRef];
+                        const hits = await Promise.all(
+                            refs.map((ref) =>
+                                ctx.db
+                                    .query("prescriptions")
+                                    .withIndex("by_reference_date", (q) => q.eq("reference_number", ref))
+                                    .order("desc")
+                                    .take(1)
+                            )
+                        );
+                        latestRx = hits
+                            .flat()
+                            .sort((a, b) =>
+                                (b.prescription_date || "").localeCompare(a.prescription_date || "")
+                            )[0] || null;
+                    }
+                    if (!latestRx && row.phone_number) {
+                        const phone10 = normalizePhoneForHash(row.phone_number);
+                        if (phone10.length === 10) {
+                            const byPhone = await ctx.db
+                                .query("prescriptions")
+                                .withIndex("by_phone_date", (q) => q.eq("phone_number", phone10))
+                                .order("desc")
+                                .take(1);
+                            latestRx = byPhone[0] || null;
+                        }
+                    }
+                    if (!latestRx) return row;
+                    const last_visit_date =
+                        latestRx.prescription_date ||
+                        new Date(latestRx._creationTime).toISOString().split("T")[0];
+                    return { ...row, last_visit_date };
+                })
+            );
+            return rows.length <= 15 ? enriched : [...enriched, ...rows.slice(15)];
+        };
+
         const rawTerm = args.searchTerm.trim();
         if (!rawTerm) {
-            return await ctx.db.query("patients").order("desc").take(limit);
+            const recent = await ctx.db.query("patients").order("desc").take(limit);
+            return await attachLastVisits(recent.map((row) => stripInternalPatientFields(row)));
         }
 
+        const results: any[] = [];
+        const seenIds = new Set<string>();
+        const addRows = (rows: any[]) => {
+            for (const row of rows) {
+                if (!row) continue;
+                const key = String(row._id);
+                if (!seenIds.has(key)) {
+                    seenIds.add(key);
+                    results.push(stripInternalPatientFields(row));
+                    if (results.length >= limit) break;
+                }
+            }
+        };
+
         const upper = rawTerm.toUpperCase();
-        // 1. Direct index lookup for reference numbers (e.g. CRX0115, CH0115) - Reads 1 row
+        const isExplicitRef = /^(CRX|CH)\d+$/.test(upper);
+        // 1. B+ tree exact & prefix range lookup for reference numbers (CRX / CH)
         if (upper.startsWith("CRX") || upper.startsWith("CH")) {
             const byRef = await ctx.db
                 .query("patients")
                 .withIndex("by_reference", (q) => q.eq("reference_number", upper))
                 .first();
-            if (byRef) return [byRef];
+            if (byRef) addRows([byRef]);
 
-            const altRef = upper.startsWith("CH") ? upper.replace(/^CH/i, "CRX") : upper.replace(/^CRX/i, "CH");
-            const altMatch = await ctx.db
-                .query("patients")
-                .withIndex("by_reference", (q) => q.eq("reference_number", altRef))
-                .first();
-            if (altMatch) return [altMatch];
+            if (results.length < limit) {
+                const altRef = upper.startsWith("CH") ? upper.replace(/^CH/i, "CRX") : upper.replace(/^CRX/i, "CH");
+                const altMatch = await ctx.db
+                    .query("patients")
+                    .withIndex("by_reference", (q) => q.eq("reference_number", altRef))
+                    .first();
+                if (altMatch) addRows([altMatch]);
+            }
+
+            if (results.length < limit && /^(CRX|CH)\d*$/.test(upper)) {
+                const prefixMatches = await ctx.db
+                    .query("patients")
+                    .withIndex("by_reference", (q) =>
+                        q.gte("reference_number", upper).lt("reference_number", `${upper}\uffff`)
+                    )
+                    .take(limit);
+                addRows(prefixMatches);
+            }
+            // Only short-circuit when the query is unambiguously a UHID (e.g. CRX0115 / CH0115),
+            // never for name queries starting with "CH" like "Chandan" or "Chetan".
+            if (isExplicitRef && results.length > 0) return await attachLastVisits(results);
         }
 
-        // 2. Direct index lookup for phone numbers (e.g. 10 digits) - Reads 1 row
+        // 2. B+ tree exact & prefix range lookup for phone numbers
         const digits = rawTerm.replace(/\D/g, "");
         if (digits.length >= 10) {
             const byPhone = await ctx.db
                 .query("patients")
                 .withIndex("by_phone", (q) => q.eq("phone_number", digits))
                 .take(limit);
-            if (byPhone.length > 0) return byPhone;
+            addRows(byPhone);
+            if (results.length > 0) return await attachLastVisits(results);
+        } else if (digits.length >= 3 && digits.length === rawTerm.replace(/[\s+-]/g, "").length) {
+            const phonePrefix = await ctx.db
+                .query("patients")
+                .withIndex("by_phone", (q) =>
+                    q.gte("phone_number", digits).lt("phone_number", `${digits}\uffff`)
+                )
+                .take(limit);
+            addRows(phonePrefix);
+            if (results.length >= limit) return await attachLastVisits(results);
         }
 
-        // 3. Indexed normalized-substring lookup. Existing documents without
-        // the backfilled field can still match through the legacy name index.
-        const normalizedTerm = rawTerm.toLowerCase().replace(/[^a-z0-9]/g, "");
-        try {
-            if (normalizedTerm) {
-                const indexedSubstrings = await ctx.db
+        // 3. B+ tree prefix range scan on normalized name (`by_name_lower`)
+        const lowerTerm = normalizeNameForIndex(rawTerm);
+        if (lowerTerm && !/^\d+$/.test(lowerTerm)) {
+            try {
+                const namePrefixMatches = await ctx.db
                     .query("patients")
-                    .withSearchIndex("search_substrings", (q) => q.search("search_terms", normalizedTerm))
+                    .withIndex("by_name_lower", (q) =>
+                        q.gte("name_lower", lowerTerm).lt("name_lower", `${lowerTerm}\uffff`)
+                    )
                     .take(limit);
-                if (indexedSubstrings.length > 0) return indexedSubstrings;
+                addRows(namePrefixMatches);
+            } catch {
+                // Index may still be building on first deploy.
             }
-        } catch {
-            // The legacy index below remains available during index rollout.
         }
+        if (results.length >= limit) return await attachLastVisits(results);
 
+        // 4. Tokenized full-text prefix search (handles middle/last names)
         try {
-            return await ctx.db
+            const nameSearch = await ctx.db
                 .query("patients")
                 .withSearchIndex("search_name", (q) => q.search("name", rawTerm))
                 .take(limit);
+            addRows(nameSearch);
         } catch {
-            return [];
+            // Ignore transient search errors.
         }
+        if (results.length >= limit) return await attachLastVisits(results);
+
+        // 5. Isolated `patient_search` table for mid-word / mid-phone substrings
+        const normalizedTerm = rawTerm.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (normalizedTerm) {
+            try {
+                const searchHits = await ctx.db
+                    .query("patient_search")
+                    .withSearchIndex("search_terms", (q) => q.search("search_terms", normalizedTerm))
+                    .take(limit);
+                if (searchHits.length > 0) {
+                    const docs = await Promise.all(searchHits.map((hit) => ctx.db.get(hit.patient_id)));
+                    addRows(docs.filter(Boolean));
+                }
+            } catch {
+                // Fall through to legacy index if isolated index is not ready.
+            }
+
+            // Legacy fallback only for older un-migrated documents while space remains
+            if (results.length < limit) {
+                try {
+                    const indexedSubstrings = await ctx.db
+                        .query("patients")
+                        .withSearchIndex("search_substrings", (q) => q.search("search_terms", normalizedTerm))
+                        .take(limit);
+                    addRows(indexedSubstrings);
+                } catch {
+                    // No fallback available.
+                }
+            }
+        }
+
+        return await attachLastVisits(results);
     },
 });
 
@@ -379,10 +626,13 @@ export const update = mutation({
         const nextPhone = updates.phone_number ?? current.phone_number;
         await ctx.db.patch(id, {
             ...updates,
-            search_terms: buildSearchTerms(nextName, nextPhone, current.reference_number || ""),
+            name_lower: normalizeNameForIndex(nextName),
+            identity_hash: computeIdentityHash(nextPhone, nextName),
+            search_terms: undefined,
         });
         await syncPatientSearch(ctx, id, buildSearchTerms(nextName, nextPhone, current.reference_number || ""));
-        return await ctx.db.get(id);
+        const updated = await ctx.db.get(id);
+        return stripInternalPatientFields(updated);
     },
 });
 

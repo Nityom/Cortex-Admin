@@ -45,7 +45,7 @@ import {
   Check,
   Sparkles,
 } from "lucide-react";
-import { createPatient, getPatients, getPatientByPhoneNumber, getPatientById } from "@/services/patients";
+import { createPatient, getPatientByPhoneNumber, getPatientById } from "@/services/patients";
 import { Patient } from "@/types/patient";
 import { createBill, updateBill } from "@/services/bills";
 import { hospitalConfig, getDoctorProfile } from "@/config/hospital";

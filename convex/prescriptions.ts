@@ -702,6 +702,73 @@ export const getQueueVisitTracking = query({
     },
 });
 
+export const getLastVisitsForPatients = query({
+    args: {
+        items: v.array(
+            v.object({
+                key: v.string(),
+                uhid: v.optional(v.string()),
+                phone: v.optional(v.string()),
+            })
+        ),
+    },
+    handler: async (ctx, args) => {
+        const result: Record<string, { date: string; doctor?: string }> = {};
+        const batch = args.items.slice(0, 50);
+
+        await Promise.all(
+            batch.map(async (item) => {
+                const uhid = (item.uhid || "").trim().toUpperCase();
+                let latestRx: any = null;
+
+                if (uhid) {
+                    const altRef = uhid.startsWith("CH")
+                        ? uhid.replace(/^CH/i, "CRX")
+                        : uhid.replace(/^CRX/i, "CH");
+                    const refs = altRef === uhid ? [uhid] : [uhid, altRef];
+                    const hits = await Promise.all(
+                        refs.map((ref) =>
+                            ctx.db
+                                .query("prescriptions")
+                                .withIndex("by_reference_date", (q) => q.eq("reference_number", ref))
+                                .order("desc")
+                                .take(1)
+                        )
+                    );
+                    const flat = hits.flat().sort((a, b) =>
+                        (b.prescription_date || "").localeCompare(a.prescription_date || "")
+                    );
+                    latestRx = flat[0] || null;
+                }
+
+                if (!latestRx && item.phone) {
+                    const cleanPhone = item.phone.replace(/\D/g, "").slice(-10);
+                    if (cleanPhone.length === 10) {
+                        const byPhone = await ctx.db
+                            .query("prescriptions")
+                            .withIndex("by_phone_date", (q) => q.eq("phone_number", cleanPhone))
+                            .order("desc")
+                            .take(1);
+                        latestRx = byPhone[0] || null;
+                    }
+                }
+
+                if (latestRx) {
+                    const date =
+                        latestRx.prescription_date ||
+                        new Date(latestRx._creationTime).toISOString().split("T")[0];
+                    result[item.key] = {
+                        date,
+                        doctor: latestRx.doctor_name,
+                    };
+                }
+            })
+        );
+
+        return result;
+    },
+});
+
 export const getLatestByPhone = query({
     args: { phone_number: v.string(), name: v.optional(v.string()), reference_number: v.optional(v.string()) },
     handler: async (ctx, args) => {
