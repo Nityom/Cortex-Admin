@@ -216,24 +216,7 @@ export default function AppointmentsPage() {
         return a;
       });
 
-    // Deduplicate appointments on the same date for the same doctor by phone/name
-    const dedupedMap = new Map<string, typeof rawList[0]>();
-    for (const appt of rawList) {
-      const phone = (appt.phone || '').replace(/\D/g, '').slice(-10);
-      const key = phone.length === 10 ? `p:${phone}` : `n:${(appt.name || '').toLowerCase().trim()}`;
-      if (!dedupedMap.has(key)) {
-        dedupedMap.set(key, appt);
-      } else {
-        const existing = dedupedMap.get(key)!;
-        if (appt.status === 'CONFIRMED' && existing.status !== 'CONFIRMED') {
-          dedupedMap.set(key, appt);
-        } else if (appt.time > existing.time) {
-          dedupedMap.set(key, appt);
-        }
-      }
-    }
-
-    return Array.from(dedupedMap.values()).sort(
+    return rawList.sort(
       (a, b) => (b.time || '').localeCompare(a.time || '') || (b._creationTime || 0) - (a._creationTime || 0)
     );
   }, [selectedDateAppointments, selectedDate, selectedDoctorFilter]);
