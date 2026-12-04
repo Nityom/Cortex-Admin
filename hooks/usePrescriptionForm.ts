@@ -1634,7 +1634,7 @@ export function usePrescriptionForm() {
           tmpl.tests_requested.map((t, i) => ({
             id: `tst_${Date.now()}_${i}`,
             name: t.name,
-            by_when: t.by_when || '',
+            by_when: t.by_when || 'Next Visit',
           }))
         );
       }

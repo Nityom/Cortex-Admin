@@ -51,7 +51,7 @@ export function parseTestsFromTemplate(val: any): Array<{ id: string; name: stri
           const byVal = byMatch[1].trim();
           return { name: testName, by_when: byVal };
         }
-        return { name: line, by_when: '' };
+        return { name: line, by_when: 'Next Visit' };
       });
     }
   } else if (typeof val === 'object') {
@@ -71,13 +71,13 @@ export function parseTestsFromTemplate(val: any): Array<{ id: string; name: stri
         result.push({
           id: `tt_${now}_${idx}`,
           name: cleanName,
-          by_when: '',
+          by_when: 'Next Visit',
         });
       }
     } else if (typeof item === 'object') {
       const testName = String(item.name || item.test_name || item.test || item.title || '').trim();
       const rawBy = String(item.by_when || item.byWhen || item.timing || '').trim();
-      const byWhen = rawBy;
+      const byWhen = rawBy || 'Next Visit';
       if (testName) {
         result.push({
           id: `tt_${now}_${idx}`,
@@ -439,7 +439,7 @@ export default function PrescriptionClinicalNotesSection({
     // Auto-save test so it is remembered in local templates and Convex DB forever
     try {
       testNames.forEach((name) => {
-        saveSectionCustomTemplate('tests_requested', name, [{ name, by_when: '' }], docCategory);
+        saveSectionCustomTemplate('tests_requested', name, [{ name, by_when: 'Next Visit' }], docCategory);
       });
       setSavedCustomTests((prev) => {
         const set = new Set(prev);
@@ -621,13 +621,13 @@ export default function PrescriptionClinicalNotesSection({
                   testsRequested.length > 0
                     ? testsRequested.map((t) => ({ name: t.name, by_when: t.by_when }))
                     : newTestName.trim()
-                    ? [{ name: newTestName.trim(), by_when: '' }]
+                    ? [{ name: newTestName.trim(), by_when: 'Next Visit' }]
                     : []
                 }
                 category={docCategory}
                 align="right"
                 onApplyPreset={(val) => {
-                  const parsed = parseTestsFromTemplate(val).map((test) => ({ ...test, by_when: test.by_when || 'Next Visit' }));
+                  const parsed = parseTestsFromTemplate(val);
                   if (parsed.length > 0) {
                     setTestsRequested((prev) => {
                       const existingNames = new Set(prev.map((t) => t.name.toLowerCase().trim()));
@@ -1004,7 +1004,7 @@ export default function PrescriptionClinicalNotesSection({
                 testsRequested.length > 0
                   ? testsRequested.map((t) => ({ name: t.name, by_when: t.by_when }))
                   : newTestName.trim()
-                  ? [{ name: newTestName.trim(), by_when: '' }]
+                  ? [{ name: newTestName.trim(), by_when: 'Next Visit' }]
                   : []
               }
               category={docCategory}
