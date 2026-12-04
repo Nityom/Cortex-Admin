@@ -9,6 +9,7 @@ import { getAllPrescriptionsForPatient } from '@/services/prescription';
 import { updatePatient } from '@/services/patients';
 import PatientRegistrationForm from '@/components/PatientRegistrationForm';
 import { sendPrescriptionOnWhatsApp } from '@/services/whatsappNotification';
+import { DEFAULT_OPD_PROCEDURES } from '@/lib/opdProcedures';
 
 interface QueuePatient { id: string; patientId?: string; name: string; uhid: string; age: string; ageUnit?: string; sex: string; phone: string; doctor: string; status: string; visitType: string; consultationFee?: number; }
 type Tab = 'bill' | 'appointments' | 'dues' | 'payments' | 'visits' | 'prescriptions' | 'edit';
@@ -82,7 +83,7 @@ export default function PatientManagementModal({ item, onClose, onBillSaved }: {
   const catalog = useMemo(() => {
     let custom: any[] = [];
     try { custom = JSON.parse(localStorage.getItem('cortex_custom_procedures_v1') || localStorage.getItem('cortex_custom_procedures_v2') || '[]'); } catch {}
-    return [...custom, ...[{ name: 'Blood Test (CBC / Routine)', price: 300 }, { name: 'X-Ray / Digital Radiography', price: 300 }, { name: 'Dressing / Minor Wound Care', price: 500 }, { name: 'Injection / Nursing Charge', price: 150 }, { name: 'ECG / Cardiac Trace', price: 250 }]].filter((x, i, a) => x?.name && a.findIndex(y => y?.name?.toLowerCase() === x.name.toLowerCase()) === i);
+    return [...custom, ...DEFAULT_OPD_PROCEDURES.filter(p => p.category !== 'Consultation')].filter((x, i, a) => x?.name && a.findIndex(y => y?.name?.toLowerCase() === x.name.toLowerCase()) === i);
   }, []);
   useEffect(() => { let active = true; setVisits(null); getAllPrescriptionsForPatient(item.uhid, item.phone, item.name).then(v => { if (active) setVisits(v); }).catch(() => { if (active) { setVisits([]); setVisitError('Could not load visits.'); } }); return () => { active = false; }; }, [item.uhid, item.phone, item.name]);
   useEffect(() => { if (records?.patient) setEdit({ name: records.patient.name, age: records.patient.age, sex: records.patient.sex, phone_number: records.patient.phone_number, address: records.patient.address || '', email: records.patient.email || '', whatsapp_number: records.patient.whatsapp_number || '' }); }, [records?.patient]);

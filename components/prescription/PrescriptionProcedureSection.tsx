@@ -80,7 +80,7 @@ export default function PrescriptionProcedureSection({
       const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
       return aStarts !== bStarts ? aStarts - bStarts : a.name.localeCompare(b.name);
     });
-    return (q ? sorted.filter((p) => p.name.toLowerCase().includes(q)) : sorted).slice(0, 12);
+    return (q ? sorted.filter((p) => p.name.toLowerCase().includes(q)) : sorted).slice(0, 30);
   }, [dentalProcedures, selectedTreatmentName]);
 
   const handleSelectSuggestion = (proc: ProcedureOption) => {

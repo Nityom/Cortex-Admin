@@ -32,6 +32,7 @@ import {
   saveSectionCustomTemplate,
   fetchSectionTemplatesFromConvex,
 } from '@/services/clinicalSectionPresets';
+import { DEFAULT_CLINICAL_PROCEDURES } from '@/lib/opdProcedures';
 import {
   PrescriptionDraftData,
   PrescriptionDraftSummary,
@@ -611,8 +612,8 @@ export function usePrescriptionForm() {
   const [diagnosesList, setDiagnosesList] = useState<any[]>([]);
 
   // Procedure Done State
-  const [dentalProcedures, setDentalProcedures] = useState<{ id: number; name: string; price: number }[]>([]);
-  const dentalProceduresRef = useRef<{ id: number; name: string; price: number }[]>([]);
+  const [dentalProcedures, setDentalProcedures] = useState<{ id: number; name: string; price: number }[]>(DEFAULT_CLINICAL_PROCEDURES);
+  const dentalProceduresRef = useRef<{ id: number; name: string; price: number }[]>(DEFAULT_CLINICAL_PROCEDURES);
   useEffect(() => {
     dentalProceduresRef.current = dentalProcedures;
   }, [dentalProcedures]);
@@ -2362,6 +2363,47 @@ export function usePrescriptionForm() {
           if (docs && docs.length > 0 && isMounted) setAvailableDoctors(docs);
         }).catch(() => {});
 
+        const mergeProcedureCatalog = (
+          localList: { id: number; name: string; price: number }[],
+          presets: any[] = []
+        ) => {
+          const byName = new Map<string, { id: number; name: string; price: number }>();
+          for (const p of DEFAULT_CLINICAL_PROCEDURES) {
+            byName.set(p.name.trim().toLowerCase(), { ...p });
+          }
+          for (const p of localList) {
+            const key = p.name.trim().toLowerCase();
+            if (key) {
+              const existing = byName.get(key);
+              byName.set(key, {
+                id: existing?.id || Number(p.id) || byName.size + 1,
+                name: p.name.trim(),
+                price: Number(p.price) || 0,
+              });
+            }
+          }
+          const sortedAsc = [...presets].sort((a, b) => {
+            const tsA = Number(String(a.id || '').split('_').pop()) || 0;
+            const tsB = Number(String(b.id || '').split('_').pop()) || 0;
+            return tsA - tsB;
+          });
+          for (const preset of sortedAsc) {
+            const raw = Array.isArray(preset.data) ? preset.data[0] : preset.data;
+            const procName = String(raw?.name || preset.name || '').trim();
+            if (!procName) continue;
+            const rawPrice = Number(raw?.price ?? raw?.unit_price ?? raw?.unitPrice);
+            const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : 0;
+            const key = procName.toLowerCase();
+            const prevEntry = byName.get(key);
+            byName.set(key, {
+              id: prevEntry?.id || byName.size + 1,
+              name: procName,
+              price,
+            });
+          }
+          return Array.from(byName.values());
+        };
+
         let localProcedures: { id: number; name: string; price: number }[] = [];
         const savedProcs = localStorage.getItem('cortex_custom_procedures_v1');
         if (savedProcs) {
@@ -2369,40 +2411,17 @@ export function usePrescriptionForm() {
             const parsed = JSON.parse(savedProcs);
             if (Array.isArray(parsed)) {
               localProcedures = parsed.filter((p) => p && typeof p.name === 'string' && p.name.trim());
-              if (isMounted) setDentalProcedures(localProcedures);
             }
           } catch {}
+        }
+        if (isMounted) {
+          setDentalProcedures(mergeProcedureCatalog(localProcedures));
         }
 
         fetchSectionTemplatesFromConvex('procedure_done')
           .then((presets) => {
             if (!isMounted || !Array.isArray(presets) || presets.length === 0) return;
-            const byName = new Map<string, { id: number; name: string; price: number }>();
-            // Seed with existing local catalog first, then apply newest saved presets from Convex
-            for (const p of localProcedures) {
-              const key = p.name.trim().toLowerCase();
-              if (key) byName.set(key, { id: Number(p.id) || byName.size + 1, name: p.name.trim(), price: Number(p.price) || 0 });
-            }
-            const sortedAsc = [...presets].sort((a, b) => {
-              const tsA = Number(String(a.id || '').split('_').pop()) || 0;
-              const tsB = Number(String(b.id || '').split('_').pop()) || 0;
-              return tsA - tsB;
-            });
-            for (const preset of sortedAsc) {
-              const raw = Array.isArray(preset.data) ? preset.data[0] : preset.data;
-              const procName = String(raw?.name || preset.name || '').trim();
-              if (!procName) continue;
-              const rawPrice = Number(raw?.price ?? raw?.unit_price ?? raw?.unitPrice);
-              const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : 0;
-              const key = procName.toLowerCase();
-              const prevEntry = byName.get(key);
-              byName.set(key, {
-                id: prevEntry?.id || byName.size + 1,
-                name: procName,
-                price,
-              });
-            }
-            const merged = Array.from(byName.values());
+            const merged = mergeProcedureCatalog(localProcedures, presets);
             if (isMounted) {
               setDentalProcedures(merged);
               try {
