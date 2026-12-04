@@ -372,8 +372,8 @@ const deduplicateOpdQueue = (items: OPDQueueItem[]): OPDQueueItem[] => {
         const exName = (existing.name || "").trim().toLowerCase();
         const exApptId = existing.appointmentId ? String(existing.appointmentId) : "";
 
-        // 1. Same appointment ID
-        if (apptId && exApptId && apptId === exApptId) return true;
+        // Appointment-linked entries only merge when they represent the same booking.
+        if (apptId || exApptId) return Boolean(apptId && exApptId && apptId === exApptId);
         // 2. Same non-empty UHID
         if (cleanUhid && exUhid && cleanUhid === exUhid) return true;
         // 3. Same phone (10 digits) AND same name
@@ -568,15 +568,6 @@ export default function OPDManagementPage() {
         .map((item: any) => item.appointmentId)
         .filter((appointmentId: unknown): appointmentId is string => typeof appointmentId === "string")
     );
-    const queuedPersonKeys = new Set(
-      liveOpdQueue.map((item: any) => {
-        const p = (item.phone || "").replace(/\D/g, "").slice(-10);
-        const n = (item.name || "").trim().toLowerCase();
-        const d = getItemLocalDate(item.registeredAt) || "";
-        const doc = getDoctorKey(item.doctor);
-        return `${d}___${doc}___${p}___${n}`;
-      })
-    );
     const nextTokens = new Map<string, number>();
 
     for (const item of liveOpdQueue) {
@@ -605,14 +596,8 @@ export default function OPDManagementPage() {
       }
 
       const appointmentId = String(appointment._id);
-      const cleanPhone = (appointment.phone || "").replace(/\D/g, "").slice(-10);
-      const cleanName = (appointment.name || "").trim().toLowerCase();
-      const doctorKey = getDoctorKey(appointment.doctor_name || DOCTORS[0].name);
-      const personKey = `${appointmentDate}___${doctorKey}___${cleanPhone}___${cleanName}`;
-
       return (
         !queuedAppointmentIds.has(appointmentId) &&
-        !queuedPersonKeys.has(personKey) &&
         !syncingAppointmentIds.current.has(appointmentId)
       );
     });
@@ -795,11 +780,7 @@ export default function OPDManagementPage() {
   }, [liveTodayAppointments, liveSelectedDateAppointments, selectedApptDate, todayStr, apptDoctorFilter, apptSearchQuery]);
 
   const isApptInQueue = (appt: any) => {
-    return queue.find(
-      (q) =>
-        q.appointmentId === appt._id ||
-        (q.phone && appt.phone && q.phone === appt.phone && getItemLocalDate(q.registeredAt) === todayStr)
-    );
+    return queue.find((q) => q.appointmentId === appt._id);
   };
 
   // Patient directory: show bounded live query immediately, and hydrate full directory
@@ -1527,24 +1508,7 @@ export default function OPDManagementPage() {
         (q) => getItemLocalDate(q.registeredAt) === today && getDoctorKey(q.doctor) === targetDocKey
       );
 
-      // Check if patient already checked into today's queue for this doctor
-      const apptCleanPhone = (appt.phone || "").replace(/\D/g, "").slice(-10);
-      const apptCleanName = (appt.name || "").trim().toLowerCase();
-      const existingInToday = doctorTodayItems.find((q) => {
-        const qPhone = (q.phone || "").replace(/\D/g, "").slice(-10);
-        const qUhid = (q.uhid || "").trim().toUpperCase();
-        const qName = (q.name || "").trim().toLowerCase();
-
-        // 1. Same appointment ID
-        if (q.appointmentId && q.appointmentId === appt._id) return true;
-        // 2. Same UHID (if non-empty)
-        if (uhid && qUhid && qUhid === uhid.toUpperCase()) return true;
-        // 3. Same phone AND same name (different family members sharing phone can both check in!)
-        if (apptCleanPhone && qPhone === apptCleanPhone && qName === apptCleanName) return true;
-        // 4. Same exact full name for today's doctor
-        if (qName && apptCleanName && qName === apptCleanName) return true;
-        return false;
-      });
+      const existingInToday = doctorTodayItems.find((q) => q.appointmentId === appt._id);
 
       if (existingInToday) {
         setSuccessNotification(`${appt.name || "Patient"} is already in today's OPD queue (Token #${existingInToday.token}).`);
