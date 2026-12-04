@@ -493,7 +493,7 @@ export default function OPDManagementPage() {
   const [debouncedDirectorySearch, setDebouncedDirectorySearch] = useState<string>("");
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedDirectorySearch(directorySearch), 200);
+    const t = setTimeout(() => setDebouncedDirectorySearch(directorySearch), 400);
     return () => clearTimeout(t);
   }, [directorySearch]);
 

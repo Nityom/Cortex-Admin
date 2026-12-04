@@ -34,7 +34,11 @@ const computeIdentityHash = (phone: string, name: string) =>
 // Strip bulky/internal indexing fields before sending patient docs to clients.
 const stripInternalPatientFields = <T extends Record<string, any> | null>(doc: T): T => {
     if (!doc) return doc;
-    const { search_terms: _st, name_lower: _nl, identity_hash: _ih, ...rest } = doc;
+    const rest = { ...doc };
+    delete rest.search_terms;
+    delete rest.name_lower;
+    delete rest.identity_hash;
+    delete rest.visit_dates_initialized;
     return rest as T;
 };
 
@@ -147,6 +151,7 @@ export const create = mutation({
             email: args.email,
             whatsapp_number: args.whatsapp_number,
             identity_hash: computeIdentityHash(args.phone_number, args.name),
+            visit_dates_initialized: true,
         });
         await syncPatientSearch(ctx, newPatientId, buildSearchTerms(args.name, args.phone_number, reference_number));
         return newPatientId;

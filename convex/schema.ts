@@ -62,6 +62,9 @@ export default defineSchema({
     whatsapp_number: v.optional(v.string()),
     identity_hash: v.optional(v.string()),
     search_terms: v.optional(v.string()),
+    last_visit_date: v.optional(v.string()),
+    previous_visit_date: v.optional(v.string()),
+    visit_dates_initialized: v.optional(v.boolean()),
   })
     .index("by_phone", ["phone_number"])
     .index("by_reference", ["reference_number"])

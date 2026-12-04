@@ -1,6 +1,100 @@
-import { mutation, query } from "./_generated/server";
+import { MutationCtx, mutation, QueryCtx, query } from "./_generated/server";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
+
+type VisitDateContext = MutationCtx | QueryCtx;
+
+const getReferenceAliases = (referenceNumber: string) => {
+    const normalized = referenceNumber.trim().toUpperCase();
+    if (normalized.startsWith("CH")) {
+        return [normalized, normalized.replace(/^CH/i, "CRX")];
+    }
+    if (normalized.startsWith("CRX")) {
+        return [normalized, normalized.replace(/^CRX/i, "CH")];
+    }
+    return [normalized];
+};
+
+const getPatientForReference = async (ctx: VisitDateContext, referenceNumber: string) => {
+    for (const reference of getReferenceAliases(referenceNumber)) {
+        const patient = await ctx.db
+            .query("patients")
+            .withIndex("by_reference", (q) => q.eq("reference_number", reference))
+            .first();
+        if (patient) return patient;
+    }
+    return null;
+};
+
+const getLatestTwoVisitDates = async (ctx: VisitDateContext, referenceNumber: string) => {
+    const dates = new Set<string>();
+
+    for (const reference of getReferenceAliases(referenceNumber)) {
+        const latest = await ctx.db
+            .query("prescriptions")
+            .withIndex("by_reference_date", (q) => q.eq("reference_number", reference))
+            .order("desc")
+            .first();
+        if (!latest?.prescription_date) continue;
+
+        dates.add(latest.prescription_date);
+        const previous = await ctx.db
+            .query("prescriptions")
+            .withIndex("by_reference_date", (q) =>
+                q.eq("reference_number", reference).lt("prescription_date", latest.prescription_date)
+            )
+            .order("desc")
+            .first();
+        if (previous?.prescription_date) dates.add(previous.prescription_date);
+    }
+
+    return Array.from(dates).sort((a, b) => b.localeCompare(a)).slice(0, 2);
+};
+
+const updateCachedVisitDates = async (
+    ctx: MutationCtx,
+    referenceNumber: string | undefined,
+    prescriptionDate?: string
+) => {
+    if (!referenceNumber) return;
+    const patient = await getPatientForReference(ctx, referenceNumber);
+    if (!patient || patient.visit_dates_initialized !== true) return;
+
+    const dates = new Set(
+        [patient.last_visit_date, patient.previous_visit_date, prescriptionDate]
+            .filter((date): date is string => Boolean(date))
+    );
+    const [lastVisitDate, previousVisitDate] = Array.from(dates)
+        .sort((a, b) => b.localeCompare(a))
+        .slice(0, 2);
+
+    if (
+        patient.last_visit_date !== lastVisitDate ||
+        patient.previous_visit_date !== previousVisitDate
+    ) {
+        await ctx.db.patch(patient._id, {
+            last_visit_date: lastVisitDate,
+            previous_visit_date: previousVisitDate,
+        });
+    }
+};
+
+const refreshCachedVisitDates = async (ctx: MutationCtx, referenceNumber: string | undefined) => {
+    if (!referenceNumber) return;
+    const patient = await getPatientForReference(ctx, referenceNumber);
+    if (!patient || patient.visit_dates_initialized !== true) return;
+
+    const [lastVisitDate, previousVisitDate] = await getLatestTwoVisitDates(ctx, referenceNumber);
+    if (
+        patient.last_visit_date !== lastVisitDate ||
+        patient.previous_visit_date !== previousVisitDate
+    ) {
+        await ctx.db.patch(patient._id, {
+            last_visit_date: lastVisitDate,
+            previous_visit_date: previousVisitDate,
+        });
+    }
+};
 
 /**
  * Helper to check if a text contains RCT or Crown keywords
@@ -255,6 +349,7 @@ export const create = mutation({
     },
     handler: async (ctx, args) => {
         const newPrescriptionId = await ctx.db.insert("prescriptions", args);
+        await updateCachedVisitDates(ctx, args.reference_number, args.prescription_date);
 
         // Auto-sync Crown Record for RCT or Crown
         try {
@@ -361,10 +456,19 @@ export const update = mutation({
     },
     handler: async (ctx, args) => {
         const { id, ...updates } = args;
+        const previousPrescription = await ctx.db.get(id);
         await ctx.db.patch(id, updates);
 
         // Fetch full merged prescription
         const rx = await ctx.db.get(id);
+        const affectedReferences = new Set(
+            [previousPrescription?.reference_number, rx?.reference_number]
+                .filter((reference): reference is string => Boolean(reference))
+        );
+        for (const reference of affectedReferences) {
+            await refreshCachedVisitDates(ctx, reference);
+        }
+
         if (rx) {
             try {
                 const crownInfo = extractCrownInfoFromPrescription(rx);
@@ -585,18 +689,41 @@ export const getQueueVisitTracking = query({
         for (const uhid of uniqueUhids) {
             const altRef = uhid.startsWith("CH") ? uhid.replace(/^CH/i, "CRX") : uhid.replace(/^CRX/i, "CH");
             const refs = altRef === uhid ? [uhid] : [uhid, altRef];
-            const [todayDocs, previousDocs] = await Promise.all([
-                Promise.all(refs.map((ref) => ctx.db
-                    .query("prescriptions")
-                    .withIndex("by_reference_date", (q) => q.eq("reference_number", ref).eq("prescription_date", today))
-                    .order("desc")
-                    .take(1))),
-                Promise.all(refs.map((ref) => ctx.db
+            const patient = await getPatientForReference(ctx, uhid);
+            let cachedLastVisitDate: string | undefined;
+            if (patient?.last_visit_date && patient.last_visit_date < today) {
+                cachedLastVisitDate = patient.last_visit_date;
+            } else if (
+                patient?.last_visit_date === today &&
+                patient.previous_visit_date &&
+                patient.previous_visit_date < today
+            ) {
+                cachedLastVisitDate = patient.previous_visit_date;
+            }
+            const canUseVisitDateCache =
+                patient?.visit_dates_initialized === true &&
+                (!patient.last_visit_date || patient.last_visit_date <= today);
+
+            const todayDocs = await Promise.all(refs.map((ref) => ctx.db
+                .query("prescriptions")
+                .withIndex("by_reference_date", (q) => q.eq("reference_number", ref).eq("prescription_date", today))
+                .order("desc")
+                .take(1)));
+            const previousDocs = canUseVisitDateCache
+                ? []
+                : await Promise.all(refs.map((ref) => ctx.db
                     .query("prescriptions")
                     .withIndex("by_reference_date", (q) => q.eq("reference_number", ref).lt("prescription_date", today))
                     .order("desc")
-                    .take(1))),
-            ]);
+                    .take(1)));
+
+            if (canUseVisitDateCache && cachedLastVisitDate) {
+                const diffDays = calcDaysAgo(cachedLastVisitDate);
+                if (diffDays > 0) {
+                    lastVisitByUhid[uhid] = { date: cachedLastVisitDate, daysAgo: diffDays };
+                }
+            }
+
             const allRx = [...todayDocs.flat(), ...previousDocs.flat()].sort(
                 (a, b) => (b.prescription_date || "").localeCompare(a.prescription_date || "")
             );
@@ -804,6 +931,8 @@ export const getLatestByPhone = query({
 export const remove = mutation({
     args: { id: v.id("prescriptions") },
     handler: async (ctx, args) => {
+        const prescription = await ctx.db.get(args.id);
+
         // Delete linked crown records if any
         const linkedCrowns = await ctx.db
             .query("crown_cutting_register")
@@ -814,6 +943,90 @@ export const remove = mutation({
         }
 
         await ctx.db.delete(args.id);
+        await refreshCachedVisitDates(ctx, prescription?.reference_number);
+    },
+});
+
+// Run repeatedly with the returned cursor until done to populate visit-date
+// summaries without modifying historical prescriptions or patient details.
+export const backfillPatientVisitDates = mutation({
+    args: { cursor: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        const page = await ctx.db.query("patients").order("asc").paginate({
+            numItems: 10,
+            cursor: args.cursor ?? null,
+        });
+        let updated = 0;
+        let withoutHistory = 0;
+
+        for (const patient of page.page) {
+            const [lastVisitDate, previousVisitDate] = await getLatestTwoVisitDates(
+                ctx,
+                patient.reference_number
+            );
+            if (!lastVisitDate) withoutHistory++;
+            if (
+                patient.last_visit_date !== lastVisitDate ||
+                patient.previous_visit_date !== previousVisitDate ||
+                patient.visit_dates_initialized !== true
+            ) {
+                await ctx.db.patch(patient._id, {
+                    last_visit_date: lastVisitDate,
+                    previous_visit_date: previousVisitDate,
+                    visit_dates_initialized: true,
+                });
+                updated++;
+            }
+        }
+
+        return {
+            done: page.isDone,
+            cursor: page.continueCursor,
+            processed: page.page.length,
+            updated,
+            withoutHistory,
+        };
+    },
+});
+
+export const verifyPatientVisitDates = query({
+    args: { cursor: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        const page = await ctx.db.query("patients").order("asc").paginate({
+            numItems: 10,
+            cursor: args.cursor ?? null,
+        });
+        let uninitialized = 0;
+        let mismatched = 0;
+        let withoutHistory = 0;
+
+        for (const patient of page.page) {
+            if (patient.visit_dates_initialized !== true) {
+                uninitialized++;
+                continue;
+            }
+
+            const [lastVisitDate, previousVisitDate] = await getLatestTwoVisitDates(
+                ctx,
+                patient.reference_number
+            );
+            if (!lastVisitDate) withoutHistory++;
+            if (
+                patient.last_visit_date !== lastVisitDate ||
+                patient.previous_visit_date !== previousVisitDate
+            ) {
+                mismatched++;
+            }
+        }
+
+        return {
+            done: page.isDone,
+            cursor: page.continueCursor,
+            checked: page.page.length,
+            uninitialized,
+            mismatched,
+            withoutHistory,
+        };
     },
 });
 
