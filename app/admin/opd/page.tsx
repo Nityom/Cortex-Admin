@@ -1657,7 +1657,7 @@ export default function OPDManagementPage() {
                         ? isGyn
                           ? "bg-pink-50 text-pink-700 border border-pink-300 shadow-2xs font-bold"
                           : "bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs font-bold"
-                        : isGyn ? "bg-pink-50/50 text-pink-700 border border-pink-200 hover:bg-pink-100" : "bg-emerald-50/50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
+                        : "text-slate-500 hover:bg-slate-50 border border-transparent"
                     }`}
                   >
                     <span className={`w-1.5 h-1.5 rounded-full ${isGyn ? "bg-pink-500" : "bg-emerald-500"}`} />
