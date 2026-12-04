@@ -1,24 +1,39 @@
 'use client';
 
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import { hospitalConfig } from '@/config/hospital';
+import { isShillpaDoctor, isVipeenDoctor } from '@/lib/doctorColors';
 import { getOrCreatePatient } from '@/services/patients';
 import type { Patient } from '@/types/patient';
 import PatientSearchInput from '@/components/PatientSearchInput';
 
 export type RegistrationValues = { name: string; phone: string; age: string; sex: 'Male' | 'Female' | 'Other'; address: string; doctor: string };
+
+const isGynaeDoctor = (d?: { id: string; specialty: string }) => d?.id === 'dr-shillpa-raut' || d?.specialty === 'gynecology';
+
+const resolveDoctorName = (rawDoctor?: string) => {
+  if (!rawDoctor) return null;
+  const clean = rawDoctor.trim().toLowerCase();
+  const exact = hospitalConfig.doctors.find(d => d.name.toLowerCase() === clean);
+  if (exact) return exact.name;
+  if (isShillpaDoctor(rawDoctor)) return hospitalConfig.doctors.find(isGynaeDoctor)?.name || null;
+  if (isVipeenDoctor(rawDoctor)) return hospitalConfig.doctors.find(d => !isGynaeDoctor(d))?.name || null;
+  return null;
+};
+
 export default function PatientRegistrationForm({ mode, patients, initialPatient, initialDoctor, onCancel, onWalkIn, onBooked }: {
   mode: 'walkin' | 'appointment'; patients: Patient[]; initialPatient?: Patient | null; initialDoctor?: string;
   onCancel: () => void; onWalkIn?: (values: RegistrationValues, patient: Patient | null) => Promise<void>; onBooked?: () => void;
 }) {
-  const isGynaeDoctor = (d?: { id: string; specialty: string }) => d?.id === 'dr-shillpa-raut' || d?.specialty === 'gynecology';
   const firstDoctor = initialDoctor && initialDoctor !== 'All' ? initialDoctor : hospitalConfig.doctors[0].name;
   const defaultSex = (doctor: string) => isGynaeDoctor(hospitalConfig.doctors.find(d => d.name === doctor)) ? 'Female' : 'Male';
   const [values, setValues] = useState<RegistrationValues>({ name: initialPatient?.name || '', phone: initialPatient?.phone_number || '', age: initialPatient?.age != null ? String(initialPatient.age) : '', sex: (initialPatient?.sex as RegistrationValues['sex']) || defaultSex(firstDoctor), address: initialPatient?.address || '', doctor: firstDoctor });
   const [patient, setPatient] = useState<Patient | null>(initialPatient || null);
   const [manualGender, setManualGender] = useState(false);
+  const manualDoctorRef = useRef(false);
+  const appliedDoctorKeyRef = useRef('');
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
   const [notes, setNotes] = useState('');
@@ -28,7 +43,29 @@ export default function PatientRegistrationForm({ mode, patients, initialPatient
   const [error, setError] = useState('');
   const createAppointment = useMutation(api.appointments.create);
   const bookedSlots = useQuery(api.appointments.getBookedSlots, mode === 'appointment' && date && values.doctor ? { date, doctor_name: values.doctor } : 'skip');
-  const selectPatient = (p: Patient) => { setPatient(p); setValues(v => ({ ...v, name: p.name, phone: p.phone_number, age: String(p.age ?? ''), sex: p.sex as RegistrationValues['sex'], address: p.address || '' })); };
+  const patientLookupKey = patient ? String(patient.id || patient.reference_number || patient.phone_number || patient.name) : '';
+  const lastVisits = useQuery(
+    api.prescriptions.getLastVisitsForPatients,
+    patientLookupKey && (patient?.reference_number || patient?.phone_number)
+      ? { items: [{ key: patientLookupKey, uhid: patient.reference_number || undefined, phone: patient.phone_number || undefined }] }
+      : 'skip'
+  );
+  useEffect(() => {
+    if (!patientLookupKey || !lastVisits || manualDoctorRef.current) return;
+    if (appliedDoctorKeyRef.current === patientLookupKey) return;
+    const visitDoctor = lastVisits[patientLookupKey]?.doctor;
+    const resolved = resolveDoctorName(visitDoctor);
+    appliedDoctorKeyRef.current = patientLookupKey;
+    if (resolved) {
+      setValues(v => (v.doctor === resolved ? v : { ...v, doctor: resolved }));
+    }
+  }, [patientLookupKey, lastVisits]);
+  const selectPatient = (p: Patient) => {
+    manualDoctorRef.current = false;
+    appliedDoctorKeyRef.current = '';
+    setPatient(p);
+    setValues(v => ({ ...v, name: p.name, phone: p.phone_number, age: String(p.age ?? ''), sex: p.sex as RegistrationValues['sex'], address: p.address || '' }));
+  };
   const isGynaeSelected = isGynaeDoctor(hospitalConfig.doctors.find(d => d.name === values.doctor));
   const input = 'mt-1.5 h-14 w-full rounded-xl border border-slate-300 bg-white px-4 text-base text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 max-[1100px]:h-11 [@media(max-height:800px)]:h-10';
   const submit = async (e: React.FormEvent) => {
@@ -77,6 +114,7 @@ export default function PatientRegistrationForm({ mode, patients, initialPatient
                   checked={isSelected}
                   required
                   onChange={() => {
+                    manualDoctorRef.current = true;
                     const doctor = d.name;
                     setValues(v => ({
                       ...v,
