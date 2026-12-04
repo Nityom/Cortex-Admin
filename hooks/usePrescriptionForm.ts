@@ -29,6 +29,10 @@ import {
 } from '@/services/patients';
 import { doctorService } from '@/services/doctors';
 import {
+  saveSectionCustomTemplate,
+  fetchSectionTemplatesFromConvex,
+} from '@/services/clinicalSectionPresets';
+import {
   PrescriptionDraftData,
   PrescriptionDraftSummary,
   getPatientKey,
@@ -608,6 +612,10 @@ export function usePrescriptionForm() {
 
   // Procedure Done State
   const [dentalProcedures, setDentalProcedures] = useState<{ id: number; name: string; price: number }[]>([]);
+  const dentalProceduresRef = useRef<{ id: number; name: string; price: number }[]>([]);
+  useEffect(() => {
+    dentalProceduresRef.current = dentalProcedures;
+  }, [dentalProcedures]);
   const [treatmentItems, setTreatmentItems] = useState<TreatmentItem[]>([]);
   const [procedureLoadError, setProcedureLoadError] = useState('');
   const [loadingProcedureData, setLoadingProcedureData] = useState(false);
@@ -1126,25 +1134,39 @@ export function usePrescriptionForm() {
   // Procedure Catalog Handler
   const saveProcedureToCatalog = useCallback((name: string, price: number) => {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || !Number.isFinite(price) || price < 0) return;
+
+    const existing = dentalProceduresRef.current.find(
+      (p) => p.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing && existing.name === trimmed && existing.price === price) {
+      return;
+    }
+
+    const docCategory = isGynaeDoc ? 'Obstetrics & Gynaecology' : 'Orthopaedics';
     setDentalProcedures((prev) => {
       const existingIdx = prev.findIndex((p) => p.name.toLowerCase() === trimmed.toLowerCase());
+      let updated: { id: number; name: string; price: number }[];
       if (existingIdx >= 0) {
-        const updated = [...prev];
-        updated[existingIdx] = { ...updated[existingIdx], price };
-        try {
-          localStorage.setItem('cortex_custom_procedures_v1', JSON.stringify(updated));
-        } catch {}
-        return updated;
+        updated = [...prev];
+        updated[existingIdx] = { ...updated[existingIdx], name: trimmed, price };
+      } else {
+        const newId = Math.max(...prev.map((p) => p.id), 0) + 1;
+        updated = [...prev, { id: newId, name: trimmed, price }];
       }
-      const newId = Math.max(...prev.map((p) => p.id), 0) + 1;
-      const updated = [...prev, { id: newId, name: trimmed, price }];
+      dentalProceduresRef.current = updated;
       try {
         localStorage.setItem('cortex_custom_procedures_v1', JSON.stringify(updated));
       } catch {}
       return updated;
     });
-  }, []);
+
+    try {
+      saveSectionCustomTemplate('procedure_done', trimmed, { name: trimmed, price }, docCategory);
+    } catch (err) {
+      console.warn('Could not sync procedure to Convex:', err);
+    }
+  }, [isGynaeDoc]);
 
   // Set Repeat Patient Mode Helper
   const setRepeatPatient = useCallback(
@@ -2340,13 +2362,55 @@ export function usePrescriptionForm() {
           if (docs && docs.length > 0 && isMounted) setAvailableDoctors(docs);
         }).catch(() => {});
 
+        let localProcedures: { id: number; name: string; price: number }[] = [];
         const savedProcs = localStorage.getItem('cortex_custom_procedures_v1');
         if (savedProcs) {
           try {
             const parsed = JSON.parse(savedProcs);
-            if (Array.isArray(parsed) && isMounted) setDentalProcedures(parsed);
+            if (Array.isArray(parsed)) {
+              localProcedures = parsed.filter((p) => p && typeof p.name === 'string' && p.name.trim());
+              if (isMounted) setDentalProcedures(localProcedures);
+            }
           } catch {}
         }
+
+        fetchSectionTemplatesFromConvex('procedure_done')
+          .then((presets) => {
+            if (!isMounted || !Array.isArray(presets) || presets.length === 0) return;
+            const byName = new Map<string, { id: number; name: string; price: number }>();
+            // Seed with existing local catalog first, then apply newest saved presets from Convex
+            for (const p of localProcedures) {
+              const key = p.name.trim().toLowerCase();
+              if (key) byName.set(key, { id: Number(p.id) || byName.size + 1, name: p.name.trim(), price: Number(p.price) || 0 });
+            }
+            const sortedAsc = [...presets].sort((a, b) => {
+              const tsA = Number(String(a.id || '').split('_').pop()) || 0;
+              const tsB = Number(String(b.id || '').split('_').pop()) || 0;
+              return tsA - tsB;
+            });
+            for (const preset of sortedAsc) {
+              const raw = Array.isArray(preset.data) ? preset.data[0] : preset.data;
+              const procName = String(raw?.name || preset.name || '').trim();
+              if (!procName) continue;
+              const rawPrice = Number(raw?.price ?? raw?.unit_price ?? raw?.unitPrice);
+              const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : 0;
+              const key = procName.toLowerCase();
+              const prevEntry = byName.get(key);
+              byName.set(key, {
+                id: prevEntry?.id || byName.size + 1,
+                name: procName,
+                price,
+              });
+            }
+            const merged = Array.from(byName.values());
+            if (isMounted) {
+              setDentalProcedures(merged);
+              try {
+                localStorage.setItem('cortex_custom_procedures_v1', JSON.stringify(merged));
+              } catch {}
+            }
+          })
+          .catch(() => {});
 
         const params = new URLSearchParams(window.location.search);
         const qId = params.get('id') || params.get('prescriptionId');

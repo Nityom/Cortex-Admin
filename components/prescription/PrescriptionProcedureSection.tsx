@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { Sparkles, Trash2 } from 'lucide-react';
 
 export interface TreatmentItem {
   id: number;
@@ -49,11 +49,60 @@ export default function PrescriptionProcedureSection({
   const [selectedTreatmentPrice, setSelectedTreatmentPrice] = useState('');
   const [selectedTreatmentQty, setSelectedTreatmentQty] = useState(1);
   const [selectedTreatmentDate, setSelectedTreatmentDate] = useState('');
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
+  const priceAutoFilledRef = useRef(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const priceInputRef = useRef<HTMLInputElement>(null);
+  const suggestionsBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        suggestionsBoxRef.current &&
+        !suggestionsBoxRef.current.contains(target) &&
+        nameInputRef.current &&
+        !nameInputRef.current.contains(target)
+      ) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const procedureSuggestions = useMemo(() => {
+    const q = selectedTreatmentName.trim().toLowerCase();
+    const sorted = [...dentalProcedures].sort((a, b) => {
+      if (!q) return a.name.localeCompare(b.name);
+      const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+      return aStarts !== bStarts ? aStarts - bStarts : a.name.localeCompare(b.name);
+    });
+    return (q ? sorted.filter((p) => p.name.toLowerCase().includes(q)) : sorted).slice(0, 12);
+  }, [dentalProcedures, selectedTreatmentName]);
+
+  const handleSelectSuggestion = (proc: ProcedureOption) => {
+    setSelectedTreatmentName(proc.name);
+    setSelectedTreatmentPrice(String(proc.price));
+    priceAutoFilledRef.current = true;
+    setShowSuggestions(false);
+    setHighlightedIdx(-1);
+    setTimeout(() => {
+      priceInputRef.current?.focus();
+      priceInputRef.current?.select();
+    }, 10);
+  };
 
   const handleAddTreatment = (name = selectedTreatmentName, price = selectedTreatmentPrice) => {
     const nameTrimmed = name.trim();
-    const priceNum = Number(price);
-    if (!nameTrimmed || !price.trim() || !Number.isFinite(priceNum) || priceNum < 0) return;
+    const matched = dentalProcedures.find(
+      (p) => p.name.toLowerCase() === nameTrimmed.toLowerCase()
+    );
+    const effectivePrice = price.trim() ? price : (matched ? String(matched.price) : '');
+    const priceNum = Number(effectivePrice);
+    if (!nameTrimmed || !effectivePrice.trim() || !Number.isFinite(priceNum) || priceNum < 0) return;
     const qtyNum = Number(selectedTreatmentQty) || 1;
 
     const newItem: TreatmentItem = {
@@ -61,7 +110,7 @@ export default function PrescriptionProcedureSection({
       description: nameTrimmed,
       quantity: qtyNum,
       unitPrice: priceNum,
-      total: priceNum * qtyNum,
+      total: Math.round(priceNum * qtyNum * 100) / 100,
       date: selectedTreatmentDate || defaultDate,
     };
 
@@ -71,6 +120,10 @@ export default function PrescriptionProcedureSection({
     setSelectedTreatmentName('');
     setSelectedTreatmentPrice('');
     setSelectedTreatmentQty(1);
+    priceAutoFilledRef.current = false;
+    setShowSuggestions(false);
+    setHighlightedIdx(-1);
+    setTimeout(() => nameInputRef.current?.focus(), 10);
   };
 
   return (
@@ -150,49 +203,112 @@ export default function PrescriptionProcedureSection({
 
       {/* Procedure Entry Row */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
-        <div className="lg:col-span-5">
+        <div className="relative lg:col-span-5">
           <label className="block text-sm font-semibold text-slate-700 mb-1.5">
             Treatment / Procedure Name
           </label>
           <input
+            ref={nameInputRef}
             type="text"
-            list="clinical-procedure-datalist"
             value={selectedTreatmentName}
+            onFocus={() => {
+              setShowSuggestions(true);
+              setHighlightedIdx(-1);
+            }}
             onChange={(e) => {
               const val = e.target.value;
               setSelectedTreatmentName(val);
+              setShowSuggestions(true);
+              setHighlightedIdx(-1);
               const matched = dentalProcedures.find(
                 (p) => p.name.toLowerCase() === val.trim().toLowerCase()
               );
-              if (matched && matched.price > 0) {
-                handleAddTreatment(matched.name, String(matched.price));
+              if (matched && (!selectedTreatmentPrice.trim() || priceAutoFilledRef.current)) {
+                setSelectedTreatmentPrice(String(matched.price));
+                priceAutoFilledRef.current = true;
+              } else if (!val.trim() && priceAutoFilledRef.current) {
+                setSelectedTreatmentPrice('');
+                priceAutoFilledRef.current = false;
               }
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && selectedTreatmentName.trim()) {
+              if (e.key === 'Enter') {
                 e.preventDefault();
-                handleAddTreatment();
+                if (showSuggestions && highlightedIdx >= 0 && procedureSuggestions[highlightedIdx]) {
+                  handleSelectSuggestion(procedureSuggestions[highlightedIdx]);
+                } else {
+                  handleAddTreatment();
+                }
+                return;
+              }
+              if (showSuggestions && procedureSuggestions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlightedIdx((prev) => (prev < procedureSuggestions.length - 1 ? prev + 1 : 0));
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlightedIdx((prev) => (prev > 0 ? prev - 1 : procedureSuggestions.length - 1));
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setShowSuggestions(false);
+                  setHighlightedIdx(-1);
+                  return;
+                }
               }
             }}
             placeholder="Type or select a procedure"
             className="h-12 w-full min-w-0 px-3 border border-slate-300 rounded-lg text-base text-slate-800 bg-white outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
           />
-          <datalist id="clinical-procedure-datalist">
-            {dentalProcedures.map((proc) => (
-              <option key={proc.id} value={proc.name}>
-                ₹{proc.price}
-              </option>
-            ))}
-          </datalist>
+          {showSuggestions && procedureSuggestions.length > 0 && (
+            <div
+              ref={suggestionsBoxRef}
+              className="absolute left-0 top-full mt-2 w-full min-w-[280px] bg-white border border-slate-200 rounded-xl shadow-2xl z-[9999] overflow-hidden"
+            >
+              <div className="p-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-semibold">
+                <span className="flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-emerald-600" />
+                  Saved Procedures
+                </span>
+                <span className="text-[10px] text-slate-400">↑↓ to navigate • Enter to pick</span>
+              </div>
+              <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                {procedureSuggestions.map((proc, idx) => (
+                  <div
+                    key={proc.id}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectSuggestion(proc);
+                    }}
+                    onMouseEnter={() => setHighlightedIdx(idx)}
+                    className={`px-3 py-2 text-xs cursor-pointer flex items-center justify-between gap-2 transition ${
+                      idx === highlightedIdx
+                        ? 'bg-emerald-50 text-emerald-950 font-bold'
+                        : 'hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <span className="truncate">{proc.name}</span>
+                    <span className="shrink-0 font-semibold tabular-nums text-emerald-700">₹{proc.price}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-2">
           <label className="block text-sm font-semibold text-slate-700 mb-1.5">Charge (₹)</label>
           <input
+            ref={priceInputRef}
             type="number"
             min="0"
             value={selectedTreatmentPrice}
-            onChange={(e) => setSelectedTreatmentPrice(e.target.value)}
+            onChange={(e) => {
+              priceAutoFilledRef.current = false;
+              setSelectedTreatmentPrice(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
@@ -262,7 +378,40 @@ export default function PrescriptionProcedureSection({
               {treatmentItems.map((item, index) => (
                 <tr key={item.id || index} className="hover:bg-slate-50/70">
                   <td className="px-4 py-4 font-semibold text-slate-800">{item.description}</td>
-                  <td className="px-4 py-4 text-right tabular-nums text-slate-700">₹{item.unitPrice}</td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <span className="text-slate-400">₹</span>
+                      <input
+                        type="number"
+                        min="0"
+                        aria-label={`Charge for ${item.description}`}
+                        value={item.unitPrice}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          const nextPrice = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                          setTreatmentItems((prev) =>
+                            prev.map((row, i) =>
+                              i === index
+                                ? { ...row, unitPrice: nextPrice, total: Math.round(nextPrice * row.quantity * 100) / 100 }
+                                : row
+                            )
+                          );
+                        }}
+                        onBlur={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          const nextPrice = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                          saveProcedureToCatalog(item.description, nextPrice);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-24 rounded-lg border border-slate-200 px-2.5 py-1.5 text-right text-sm font-medium tabular-nums text-slate-800 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </td>
                   <td className="px-4 py-4 text-center tabular-nums text-slate-700">{item.quantity}</td>
                   <td className="px-4 py-4 text-slate-500">{item.date || defaultDate}</td>
                   <td className="px-4 py-4 text-right font-semibold tabular-nums text-slate-900">₹{item.total}</td>
