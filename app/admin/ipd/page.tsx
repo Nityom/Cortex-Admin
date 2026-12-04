@@ -2432,8 +2432,11 @@ export default function IPDManagementPage() {
             patient_id: admission.patientId || "WALKIN",
             transactions: receiptsList,
           });
-        } catch (e) {
-          console.warn("Could not sync payment transactions to Convex:", e);
+        } catch (e: any) {
+          if (!String(e?.message || e).includes("correction reason is required")) throw e;
+          const reason = window.prompt("A receipt has changed. Enter the reason for this correction:");
+          if (!reason?.trim()) throw new Error("Receipt correction cancelled; payment history was not changed.");
+          await recordBillTransactionsMutation({ bill_id: String(activeBillId), patient_id: admission.patientId || "WALKIN", transactions: receiptsList, correction_reason: reason.trim() });
         }
       }
 

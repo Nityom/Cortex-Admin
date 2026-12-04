@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { Trash2 } from 'lucide-react';
 
 export interface TreatmentItem {
   id: number;
@@ -49,10 +50,10 @@ export default function PrescriptionProcedureSection({
   const [selectedTreatmentQty, setSelectedTreatmentQty] = useState(1);
   const [selectedTreatmentDate, setSelectedTreatmentDate] = useState('');
 
-  const handleAddTreatment = () => {
-    const nameTrimmed = selectedTreatmentName.trim();
-    if (!nameTrimmed) return;
-    const priceNum = parseFloat(selectedTreatmentPrice) || 0;
+  const handleAddTreatment = (name = selectedTreatmentName, price = selectedTreatmentPrice) => {
+    const nameTrimmed = name.trim();
+    const priceNum = Number(price);
+    if (!nameTrimmed || !price.trim() || !Number.isFinite(priceNum) || priceNum < 0) return;
     const qtyNum = Number(selectedTreatmentQty) || 1;
 
     const newItem: TreatmentItem = {
@@ -64,7 +65,7 @@ export default function PrescriptionProcedureSection({
       date: selectedTreatmentDate || defaultDate,
     };
 
-    setTreatmentItems([...treatmentItems, newItem]);
+    setTreatmentItems((previous) => [...previous, newItem]);
     saveProcedureToCatalog(nameTrimmed, priceNum);
 
     setSelectedTreatmentName('');
@@ -73,12 +74,13 @@ export default function PrescriptionProcedureSection({
   };
 
   return (
-    <div className="bg-emerald-50/40 border border-emerald-200 rounded-xl p-4 shadow-2xs space-y-4">
+    <div className="space-y-5">
       {/* Registration / Consultation Fee Checkbox */}
-      <div className="p-3 bg-white/95 rounded-lg border border-emerald-200 flex flex-col md:flex-row md:items-center md:justify-between gap-3 text-xs">
-        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 md:flex-row md:items-center md:justify-between text-sm">
+        <div className="flex items-start gap-3">
           <input
             type="checkbox"
+            aria-label="Add consultation fee"
             checked={applyConsultationCharge}
             onChange={(e) => {
               const checked = e.target.checked;
@@ -87,31 +89,22 @@ export default function PrescriptionProcedureSection({
                 setConsultationCharge(isNewPatient ? 400 : 200);
               }
             }}
-            className="mt-0.5 w-4 h-4 text-emerald-600 rounded border-gray-300 focus:ring-emerald-500 cursor-pointer"
+            className="mt-0.5 h-5 w-5 accent-emerald-600 cursor-pointer"
           />
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-slate-800">
+              <span className="text-base font-semibold text-slate-800">
                 Add Consultation Fee
               </span>
-              <span
-                className={
-                  isNewPatient
-                    ? 'text-[10px] font-bold px-2 py-0.5 rounded-full border bg-emerald-50 text-emerald-800 border-emerald-300'
-                    : 'text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-300'
-                }
-              >
-                ₹{consultationCharge || 0} ({isNewPatient ? '1st Visit' : 'Repeat Patient'})
-              </span>
               {setRepeatPatient && (
-                <div className="inline-flex rounded-md shadow-2xs border border-slate-200 p-0.5 bg-slate-100">
+                <div className="inline-flex rounded-lg bg-slate-100 p-1">
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       setRepeatPatient(false);
                     }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${isNewPatient
+                    className={`px-3 py-1.5 rounded-md text-sm font-semibold transition cursor-pointer ${isNewPatient
                         ? 'bg-white text-emerald-800 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                       }`}
@@ -124,8 +117,8 @@ export default function PrescriptionProcedureSection({
                       e.stopPropagation();
                       setRepeatPatient(true);
                     }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${!isNewPatient
-                        ? 'bg-amber-600 text-white shadow-xs'
+                    className={`px-3 py-1.5 rounded-md text-sm font-semibold transition cursor-pointer ${!isNewPatient
+                        ? 'bg-white text-emerald-800 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                       }`}
                   >
@@ -134,30 +127,31 @@ export default function PrescriptionProcedureSection({
                 </div>
               )}
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">
+            <p className="text-sm text-slate-500 mt-1">
               This amount is saved with the prescription and carried into the billing queue.
             </p>
           </div>
-        </label>
+        </div>
 
         {applyConsultationCharge && (
           <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-600">Charge (₹):</span>
+            <label htmlFor="consultation-charge" className="font-semibold text-slate-600">Charge (₹)</label>
             <input
+              id="consultation-charge"
               type="number"
               min="0"
               value={consultationCharge || ''}
               onChange={(e) => setConsultationCharge(Math.max(0, parseFloat(e.target.value) || 0))}
-              className="w-20 p-1.5 text-xs font-bold border border-slate-300 rounded text-slate-900 focus:ring-1 focus:ring-emerald-500 outline-none"
+              className="h-11 w-28 rounded-lg border border-slate-300 px-3 text-base font-semibold text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none"
             />
           </div>
         )}
       </div>
 
       {/* Procedure Entry Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end text-xs">
-        <div className="sm:col-span-5">
-          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+        <div className="lg:col-span-5">
+          <label className="block text-sm font-semibold text-slate-700 mb-1.5">
             Treatment / Procedure Name
           </label>
           <input
@@ -171,11 +165,17 @@ export default function PrescriptionProcedureSection({
                 (p) => p.name.toLowerCase() === val.trim().toLowerCase()
               );
               if (matched && matched.price > 0) {
-                setSelectedTreatmentPrice(String(matched.price));
+                handleAddTreatment(matched.name, String(matched.price));
               }
             }}
-            placeholder="Type or select procedure (e.g. Joint Aspiration, POP Cast, USG Scan)..."
-            className="w-full p-2 border border-slate-300 rounded-lg text-slate-800 bg-white outline-none"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && selectedTreatmentName.trim()) {
+                e.preventDefault();
+                handleAddTreatment();
+              }
+            }}
+            placeholder="Type or select a procedure"
+            className="h-12 w-full min-w-0 px-3 border border-slate-300 rounded-lg text-base text-slate-800 bg-white outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
           />
           <datalist id="clinical-procedure-datalist">
             {dentalProcedures.map((proc) => (
@@ -186,45 +186,51 @@ export default function PrescriptionProcedureSection({
           </datalist>
         </div>
 
-        <div className="sm:col-span-2">
-          <label className="block text-[11px] font-semibold text-slate-700 mb-1">Charge (₹)</label>
+        <div className="lg:col-span-2">
+          <label className="block text-sm font-semibold text-slate-700 mb-1.5">Charge (₹)</label>
           <input
             type="number"
             min="0"
             value={selectedTreatmentPrice}
             onChange={(e) => setSelectedTreatmentPrice(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddTreatment();
+              }
+            }}
             placeholder="0"
-            className="w-full p-2 border border-slate-300 rounded-lg font-bold text-slate-800 bg-white outline-none"
+            className="h-12 w-full min-w-0 px-3 border border-slate-300 rounded-lg text-base text-slate-800 bg-white outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
           />
         </div>
 
-        <div className="sm:col-span-2">
-          <label className="block text-[11px] font-semibold text-slate-700 mb-1">Qty</label>
+        <div className="lg:col-span-2">
+          <label className="block text-sm font-semibold text-slate-700 mb-1.5">Qty</label>
           <input
             type="number"
             min="1"
             value={selectedTreatmentQty}
             onChange={(e) => setSelectedTreatmentQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
-            className="w-full p-2 border border-slate-300 rounded-lg font-semibold text-slate-800 bg-white text-center outline-none"
+            className="h-12 w-full min-w-0 px-3 border border-slate-300 rounded-lg text-base text-slate-800 bg-white outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
           />
         </div>
 
-        <div className="sm:col-span-2">
-          <label className="block text-[11px] font-semibold text-slate-700 mb-1">Date</label>
+        <div className="lg:col-span-2">
+          <label className="block text-sm font-semibold text-slate-700 mb-1.5">Date</label>
           <input
             type="date"
             value={selectedTreatmentDate || defaultDate}
             onChange={(e) => setSelectedTreatmentDate(e.target.value)}
-            className="w-full p-2 border border-slate-300 rounded-lg text-slate-800 bg-white outline-none cursor-pointer"
+            className="h-12 w-full min-w-0 px-3 border border-slate-300 rounded-lg text-base text-slate-800 bg-white outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 cursor-pointer"
           />
         </div>
 
-        <div className="sm:col-span-1">
+        <div className="lg:col-span-1">
           <button
             type="button"
-            onClick={handleAddTreatment}
-            disabled={!selectedTreatmentName.trim()}
-            className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg font-bold text-xs shadow-xs cursor-pointer transition"
+            onClick={() => handleAddTreatment()}
+            disabled={!selectedTreatmentName.trim() || !selectedTreatmentPrice.trim() || !Number.isFinite(Number(selectedTreatmentPrice)) || Number(selectedTreatmentPrice) < 0}
+            className="h-12 w-full px-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg font-semibold text-sm cursor-pointer transition"
           >
             + Add
           </button>
@@ -232,36 +238,42 @@ export default function PrescriptionProcedureSection({
       </div>
 
       {/* Treatment Items Table */}
-      {treatmentItems.length > 0 && (
-        <div className="bg-white rounded-lg border border-emerald-200 overflow-hidden text-xs">
-          <table className="min-w-full divide-y divide-slate-200">
-            <thead className="bg-slate-50 text-slate-600 font-semibold uppercase text-[10px]">
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <h4 className="text-sm font-semibold text-slate-800">Procedures added</h4>
+          <span className="text-sm text-slate-500">{treatmentItems.length} {treatmentItems.length === 1 ? 'procedure' : 'procedures'}</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-sm">
+            <thead className="bg-slate-50 text-left text-xs font-semibold text-slate-500">
               <tr>
-                <th className="px-3 py-2 text-left">#</th>
-                <th className="px-3 py-2 text-left">Treatment</th>
-                <th className="px-3 py-2 text-left">Date</th>
-                <th className="px-3 py-2 text-center">Qty</th>
-                <th className="px-3 py-2 text-right">Unit Price</th>
-                <th className="px-3 py-2 text-right">Total</th>
-                <th className="px-3 py-2 text-center">Action</th>
+                <th scope="col" className="px-4 py-3">Treatment</th>
+                <th scope="col" className="px-4 py-3 text-right">Charge</th>
+                <th scope="col" className="px-4 py-3 text-center">Qty</th>
+                <th scope="col" className="px-4 py-3">Date</th>
+                <th scope="col" className="px-4 py-3 text-right">Total</th>
+                <th scope="col" className="px-4 py-3"><span className="sr-only">Remove</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {treatmentItems.length === 0 && (
+                <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No procedures added yet.</td></tr>
+              )}
               {treatmentItems.map((item, index) => (
-                <tr key={item.id || index} className="hover:bg-slate-50/50">
-                  <td className="px-3 py-2 text-slate-400 font-mono">{index + 1}</td>
-                  <td className="px-3 py-2 font-semibold text-slate-800">{item.description}</td>
-                  <td className="px-3 py-2 text-slate-500">{item.date || defaultDate}</td>
-                  <td className="px-3 py-2 text-center font-bold">{item.quantity}</td>
-                  <td className="px-3 py-2 text-right font-bold">₹{item.unitPrice}</td>
-                  <td className="px-3 py-2 text-right font-bold text-emerald-800">₹{item.total}</td>
-                  <td className="px-3 py-2 text-center">
+                <tr key={item.id || index} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-4 font-semibold text-slate-800">{item.description}</td>
+                  <td className="px-4 py-4 text-right tabular-nums text-slate-700">₹{item.unitPrice}</td>
+                  <td className="px-4 py-4 text-center tabular-nums text-slate-700">{item.quantity}</td>
+                  <td className="px-4 py-4 text-slate-500">{item.date || defaultDate}</td>
+                  <td className="px-4 py-4 text-right font-semibold tabular-nums text-slate-900">₹{item.total}</td>
+                  <td className="px-4 py-4 text-right">
                     <button
                       type="button"
                       onClick={() => setTreatmentItems((prev) => prev.filter((_, i) => i !== index))}
-                      className="text-rose-500 hover:text-rose-700 cursor-pointer font-bold"
+                      aria-label={`Remove ${item.description}`}
+                      className="rounded-md px-2 py-1 text-sm font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
                     >
-                      ✕
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </td>
                 </tr>
@@ -269,7 +281,7 @@ export default function PrescriptionProcedureSection({
             </tbody>
           </table>
         </div>
-      )}
+      </div>
     </div>
   );
 }

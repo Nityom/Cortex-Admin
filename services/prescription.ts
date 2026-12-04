@@ -1,5 +1,6 @@
 // services/prescription.ts
 import { ConvexHttpClient } from "convex/browser";
+import { clearBillsCache } from "./bills";
 // @ts-ignore
 import { api } from "@/convex/_generated/api";
 
@@ -111,9 +112,11 @@ export const clearPrescriptionCache = () => {
   }
 };
 
-export const addPrescription = async (prescription: Prescription) => {
+export type PrescriptionBilling = { patient_id: string; consultation_fee: number; discount: number };
+export const addPrescription = async (prescription: Prescription, billing: PrescriptionBilling) => {
   clearPrescriptionCache();
-  const data = await convex.mutation(api.prescriptions.create, prescription as any);
+  const data = await convex.mutation(api.prescriptions.create, { ...prescription, billing } as any);
+  clearBillsCache();
   return { ...prescription, id: data } as Prescription;
 };
 
@@ -167,7 +170,7 @@ export const getPrescriptionById = async (id: string) => {
   return data ? { ...data, id: data._id } as any as Prescription : null;
 };
 
-export const updatePrescription = async (id: string, updates: Partial<Prescription>) => {
+export const updatePrescription = async (id: string, updates: Partial<Prescription>, billing: PrescriptionBilling) => {
   if (!id || id === 'undefined' || id === 'null') {
     throw new Error('Cannot update prescription with invalid ID');
   }
@@ -177,7 +180,8 @@ export const updatePrescription = async (id: string, updates: Partial<Prescripti
     Object.entries(updates).filter(([_, value]) => value !== undefined)
   );
 
-  const data = await convex.mutation(api.prescriptions.update, { id: id as any, ...cleanUpdates } as any);
+  const data = await convex.mutation(api.prescriptions.update, { id: id as any, ...cleanUpdates, billing } as any);
+  clearBillsCache();
   return { ...cleanUpdates, ...data, id: data?._id || id } as any as Prescription;
 };
 
@@ -247,29 +251,15 @@ export const getAllPrescriptionsForPatient = async (
       if (Array.isArray(byPhone)) {
         const existingIds = new Set(results.map((r: any) => String(r._id || r.id)));
         for (const item of byPhone) {
-          const id = String(item._id || (item as any).id);
-          if (!existingIds.has(id)) {
-            if (targetNormName) {
-              const pNormName = normalizePatientName(item.patient_name);
-              if (pNormName && (targetNormName === pNormName || targetNormName.includes(pNormName) || pNormName.includes(targetNormName))) {
-                results.push(item);
-                existingIds.add(id);
-              }
-            } else {
-              results.push(item);
-              existingIds.add(id);
-            }
-          }
+          const id = String(item._id);
+          const itemRef = (item.reference_number || '').trim().toUpperCase().replace(/^CH/i, 'CRX');
+          const itemName = normalizePatientName(item.patient_name);
+          // A shared phone or similar name is not sufficient to cross patient IDs.
+          const identityMatches = targetRef
+            ? itemRef === targetRef || (!itemRef && Boolean(targetNormName) && itemName === targetNormName)
+            : Boolean(targetNormName) && itemName === targetNormName;
+          if (!existingIds.has(id) && identityMatches) { results.push(item); existingIds.add(id); }
         }
-      }
-    }
-
-    // 3. Fallback: If 0 results found by UHID/Phone, search by Patient Name
-    // (fixes cases where phone had a typo e.g. 9 digits, or patient was given a new UHID like CRX0770 instead of CRX0125)
-    if (results.length === 0 && patientName && targetNormName && targetNormName.length >= 3) {
-      const byName = await convex.query(api.prescriptions.listByPatientName, { patient_name: patientName });
-      if (Array.isArray(byName) && byName.length > 0) {
-        results = [...byName];
       }
     }
 
@@ -282,7 +272,7 @@ export const getAllPrescriptionsForPatient = async (
     return results.map((item: any) => ({ ...item, id: item._id })) as Prescription[];
   } catch (err) {
     console.warn('Error fetching all prescriptions for patient:', err);
-    return [];
+    throw err;
   }
 };
 

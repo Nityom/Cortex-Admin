@@ -28,13 +28,16 @@ import {
   ChevronRight,
   MapPin,
   Trash2,
+  Info,
 } from "lucide-react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { hospitalConfig } from "@/config/hospital";
-import { createPatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
+import { createPatient, getOrCreatePatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
 import { Patient } from "@/types/patient";
 import { PatientSearchIndex } from "@/lib/patientSearchIndex";
+import PatientRegistrationForm, { type RegistrationValues } from "@/components/PatientRegistrationForm";
+import PatientManagementModal from "@/components/PatientManagementModal";
 import PatientSearchInput from "@/components/PatientSearchInput";
 import { getPrescriptionsByPatient } from "@/services/prescription";
 import { getBillByPrescriptionId } from "@/services/bills";
@@ -280,162 +283,32 @@ const getElapsedWaitTime = (
   return `Waiting ${timeDesc}`;
 };
 
-const normalizePatientIdentity = (item: OPDQueueItem): OPDQueueItem => {
-  const rawName = (item.name || "").toLowerCase().trim();
-  const rawPhone = (item.phone || "").replace(/\D/g, "").slice(-10);
-  const rawUhid = (item.uhid || "").trim().toUpperCase();
-
-  const isSamiksha =
-    rawUhid === "CRX0069" ||
-    rawUhid === "CRX4469" ||
-    rawUhid === "CRX7494" ||
-    rawPhone === "9665651439" ||
-    rawPhone === "966561439" ||
-    (rawName.includes("samiksha") && (rawName.includes("varnerkar") || rawName.includes("saurangpate")));
-
-  if (isSamiksha) {
-    return {
-      ...item,
-      name: "samiksha varnerkar",
-      uhid: "CRX0069",
-      phone: "9665651439",
-      age: "21",
-      ageUnit: "years",
-      sex: "Female",
-      address: "waigao",
-      doctor: "Dr. Shillpa Raut",
-      department: "Obstetrics & Gynaecology",
-    };
-  }
-
-  return {
-    ...item,
-    uhid: rawUhid.replace(/^CH/i, "CRX"),
-  };
-};
-
-const getStatusRank = (status?: string): number => {
-  switch (status) {
-    case "Completed":
-      return 5;
-    case "In Consultation":
-      return 4;
-    case "Ready":
-      return 3;
-    case "Waiting":
-      return 2;
-    case "Cancelled":
-      return 1;
-    default:
-      return 0;
-  }
-};
-
+// Only remove exact duplicate queue IDs. Different visits or people may share a
+// name, phone number, or date and must never be merged or rewritten locally.
 const deduplicateOpdQueue = (items: OPDQueueItem[]): OPDQueueItem[] => {
-  if (!items || !Array.isArray(items)) return [];
-
-  // Step 1: Normalize identity across all items (unifying Samiksha to CRX0069)
-  const normalized = items.map(normalizePatientIdentity);
-
-  // Step 2: Group by date and doctor key
-  const groups = new Map<string, OPDQueueItem[]>();
-  for (const item of normalized) {
-    const itemDate = getItemLocalDate(item.registeredAt) || getTodayString();
-    const docKey = getDoctorKey(item.doctor);
-    const groupKey = `${itemDate}___${docKey}`;
-    if (!groups.has(groupKey)) {
-      groups.set(groupKey, []);
-    }
-    groups.get(groupKey)!.push(item);
-  }
-
-  const dedupedAll: OPDQueueItem[] = [];
-
-  groups.forEach((groupItems) => {
-    // Sort chronological first so earlier registrations establish base token
-    groupItems.sort(
-      (a, b) => new Date(a.registeredAt || 0).getTime() - new Date(b.registeredAt || 0).getTime()
-    );
-
-    const mergedList: OPDQueueItem[] = [];
-
-    for (const item of groupItems) {
-      const cleanPhone = (item.phone || "").replace(/\D/g, "").slice(-10);
-      const cleanUhid = (item.uhid || "").trim().toUpperCase();
-      const cleanName = (item.name || "").trim().toLowerCase();
-      const apptId = item.appointmentId ? String(item.appointmentId) : "";
-
-      // Match against already processed items in this doctor/date group
-      const matchIndex = mergedList.findIndex((existing) => {
-        const exPhone = (existing.phone || "").replace(/\D/g, "").slice(-10);
-        const exUhid = (existing.uhid || "").trim().toUpperCase();
-        const exName = (existing.name || "").trim().toLowerCase();
-        const exApptId = existing.appointmentId ? String(existing.appointmentId) : "";
-
-        // Appointment-linked entries only merge when they represent the same booking.
-        if (apptId || exApptId) return Boolean(apptId && exApptId && apptId === exApptId);
-        // 2. Same non-empty UHID
-        if (cleanUhid && exUhid && cleanUhid === exUhid) return true;
-        // 3. Same phone (10 digits) AND same name
-        if (cleanPhone.length === 10 && exPhone.length === 10 && cleanPhone === exPhone && cleanName === exName) return true;
-        // 4. Same phone (10 digits) if both names are similar
-        if (cleanPhone.length === 10 && exPhone.length === 10 && cleanPhone === exPhone) {
-          if (!cleanName || !exName || cleanName === exName || cleanName.includes(exName) || exName.includes(cleanName)) return true;
-        }
-        // 5. Exact same patient name for the same doctor on the same day
-        if (cleanName && exName && cleanName === exName) {
-          if (cleanPhone.length === 10 && exPhone.length === 10 && cleanPhone !== exPhone) {
-            return false;
-          }
-          return true;
-        }
-        return false;
-      });
-
-      if (matchIndex === -1) {
-        mergedList.push(item);
-      } else {
-        const existing = mergedList[matchIndex];
-        const existingRank = getStatusRank(existing.status);
-        const currentRank = getStatusRank(item.status);
-
-        // Merge properties to keep the best data:
-        const mergedUhid = existing.uhid || item.uhid || "";
-        const mergedPatientId = existing.patientId || item.patientId;
-        const mergedApptId = existing.appointmentId || item.appointmentId;
-        const mergedPhone = existing.phone && existing.phone.replace(/\D/g, "").length >= 10 ? existing.phone : item.phone;
-        const existingIsPlaceholder = existing.id.startsWith("appointment_");
-        const itemIsPlaceholder = item.id.startsWith("appointment_");
-        const mergedToken = existingIsPlaceholder && !itemIsPlaceholder
-          ? item.token
-          : existing.token || item.token;
-        const mergedId = existing.id.startsWith("opd_") ? existing.id : item.id;
-        const mergedStatus = currentRank > existingRank ? item.status : existing.status;
-
-        mergedList[matchIndex] = {
-          ...existing,
-          ...item,
-          id: mergedId,
-          uhid: mergedUhid,
-          patientId: mergedPatientId,
-          appointmentId: mergedApptId,
-          phone: mergedPhone,
-          token: mergedToken,
-          status: mergedStatus,
-        };
-      }
-    }
-
-    dedupedAll.push(...mergedList);
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  return items.filter(item => {
+    if (!item.id) return true;
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
   });
-
-  return dedupedAll;
 };
 
 export default function OPDManagementPage() {
   const router = useRouter();
 
   // Tab State: OPD queue, waiting queue, billing queue, registration, appointments, and directory
+  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [registrationPatient, setRegistrationPatient] = useState<Patient | null>(null);
+  useEffect(() => {
+    if (!registrationOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setRegistrationOpen(false); };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [registrationOpen]);
+  const [registrationMode, setRegistrationMode] = useState<"walkin" | "appointment">("walkin");
   const [activeTab, setActiveTab] = useState<"queue" | "waitingQueue" | "billingQueue" | "register" | "appointments" | "directory">("queue");
 
   // Check URL search parameters for initial tab (e.g. ?tab=billingQueue)
@@ -444,7 +317,8 @@ export default function OPDManagementPage() {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get("tab");
       if (tabParam === "waitingQueue" || tabParam === "billingQueue" || tabParam === "queue" || tabParam === "register" || tabParam === "appointments" || tabParam === "directory") {
-        setActiveTab(tabParam as any);
+        if (tabParam === "register") { setActiveTab("queue"); setRegistrationMode("walkin"); setRegistrationOpen(true); }
+        else setActiveTab(tabParam as any);
       }
     }
   }, []);
@@ -455,6 +329,42 @@ export default function OPDManagementPage() {
 
   // Queue state persisted in localStorage
   const [queue, setQueue] = useState<OPDQueueItem[]>([]);
+  const [patientPanel, setPatientPanel] = useState<{ item: OPDQueueItem; params: string } | null>(null);
+  const [billSavedToast, setBillSavedToast] = useState(false);
+  useEffect(() => {
+    if (!billSavedToast) return;
+    const timer = window.setTimeout(() => setBillSavedToast(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [billSavedToast]);
+  const [vitalsItem, setVitalsItem] = useState<OPDQueueItem | null>(null);
+  const [vitalsDraft, setVitalsDraft] = useState<OPDQueueItem["vitals"]>({});
+  const [savingVitals, setSavingVitals] = useState(false);
+  const [vitalsError, setVitalsError] = useState("");
+  const updateVitalsMutation = useMutation(api.opd_queue.updateVitals);
+
+  const openVitals = (item: OPDQueueItem) => {
+    setVitalsItem(item);
+    setVitalsDraft({ ...item.vitals });
+    setVitalsError("");
+  };
+  const saveVitals = async () => {
+    if (!vitalsItem) return;
+    setSavingVitals(true);
+    setVitalsError("");
+    try {
+      await updateVitalsMutation({ queue_id: vitalsItem.id, vitals: vitalsDraft });
+      setQueue(prev => {
+        const updated = prev.map(item => item.id === vitalsItem.id ? { ...item, vitals: vitalsDraft } : item);
+        saveQueue(updated);
+        return updated;
+      });
+      setVitalsItem(null);
+      setSuccessNotification("Vitals saved.");
+    } catch (error) {
+      console.error("Could not save vitals", error);
+      setVitalsError("Could not save vitals. Please try again.");
+    } finally { setSavingVitals(false); }
+  };
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -525,6 +435,7 @@ export default function OPDManagementPage() {
     isPastDateFallbackNeeded ? { startDate: selectedQueueDate, endDate: selectedQueueDate } : "skip"
   );
   const upsertOpdQueueMutation = useMutation(api.opd_queue.upsert);
+  const checkInAppointmentMutation = useMutation(api.opd_queue.checkInAppointment);
   const updateOpdQueueStatusMutation = useMutation(api.opd_queue.updateStatus);
   const removeOpdQueueMutation = useMutation(api.opd_queue.remove);
   const syncLocalOpdQueueMutation = useMutation(api.opd_queue.syncLocalItems);
@@ -535,6 +446,9 @@ export default function OPDManagementPage() {
   const queueUhids = useMemo(() => {
     return Array.from(new Set(queue.map((q) => (q.uhid || "").trim().toUpperCase()).filter(Boolean)));
   }, [queue]);
+
+  const queuePaymentStatuses = useQuery(api.patient_management.queuePayments, queue.length ? { visits: queue.map(item => ({ id: item.id, reference: item.uhid || "" })) } : "skip");
+  const paymentByVisit = useMemo(() => new Map((queuePaymentStatuses || []).map(payment => [payment.id, payment])), [queuePaymentStatuses]);
 
   const queuePhones = useMemo(() => {
     return Array.from(
@@ -557,104 +471,6 @@ export default function OPDManagementPage() {
         }
       : "skip"
   );
-
-  // Keep scheduled appointments visible in the OPD queue even when they were
-  // created by an external channel such as the WhatsApp assistant.
-  useEffect(() => {
-    if (selectedQueueDate !== todayStr || !allAppointments || !liveOpdQueue) return;
-
-    const queuedAppointmentIds = new Set(
-      liveOpdQueue
-        .map((item: any) => item.appointmentId)
-        .filter((appointmentId: unknown): appointmentId is string => typeof appointmentId === "string")
-    );
-    const nextTokens = new Map<string, number>();
-
-    for (const item of liveOpdQueue) {
-      const date = getItemLocalDate(item.registeredAt);
-      const doctor = getDoctorKey(item.doctor);
-      const key = `${date}___${doctor}`;
-      const token = Number.parseInt(item.token, 10);
-      if (date && Number.isFinite(token)) {
-        nextTokens.set(key, Math.max(nextTokens.get(key) || 0, token));
-      }
-    }
-
-    const appointmentsToSync = allAppointments.filter((appointment: any) => {
-      const appointmentDate = getAppointmentDateKey(appointment.date);
-      if (
-        !appointment._id ||
-        appointment.status === "CANCELLED" ||
-        dismissedAppointmentIds.current.has(String(appointment._id)) ||
-        !appointmentDate ||
-        appointmentDate < todayStr ||
-        !appointment.time ||
-        !appointment.name ||
-        !appointment.phone
-      ) {
-        return false;
-      }
-
-      const appointmentId = String(appointment._id);
-      return (
-        !queuedAppointmentIds.has(appointmentId) &&
-        !syncingAppointmentIds.current.has(appointmentId)
-      );
-    });
-
-    if (appointmentsToSync.length === 0) return;
-
-    const queueItems = appointmentsToSync.flatMap((appointment: any) => {
-      const doctor = appointment.doctor_name || DOCTORS[0].name;
-      const date = getAppointmentDateKey(appointment.date);
-      const registeredAt = getAppointmentRegisteredAt(appointment.date, appointment.time);
-      if (!date || !registeredAt) return [];
-      const doctorKey = getDoctorKey(doctor);
-      const tokenKey = `${date}___${doctorKey}`;
-      const token = (nextTokens.get(tokenKey) || 0) + 1;
-      nextTokens.set(tokenKey, token);
-
-      return {
-        id: `appointment_${appointment._id}`,
-        token: String(token).padStart(2, "0"),
-        uhid: "",
-        appointmentId: String(appointment._id),
-        name: String(appointment.name),
-        age: appointment.age !== undefined && appointment.age !== null ? String(appointment.age) : "—",
-        ageUnit: "years",
-        sex: doctorKey === "shillpa" ? "Female" : "Male",
-        phone: String(appointment.phone),
-        address: appointment.address || "",
-        doctor,
-        department: doctorKey === "shillpa"
-          ? "Obstetrics & Gynaecology"
-          : "Orthopaedics & Joint Replacement",
-        priority: "Normal",
-        visitType: "Appointment",
-        status: "Waiting",
-        vitals: {},
-        consultationFee: 0,
-        paymentMode: "Free / Exempt",
-        registeredAt,
-        time: String(appointment.time),
-      } satisfies OPDQueueItem;
-    });
-
-    for (const item of queueItems) {
-      syncingAppointmentIds.current.add(item.appointmentId!);
-    }
-
-    void Promise.all(
-      queueItems.map(async (item) => {
-        try {
-          await upsertOpdQueueMutation(item);
-        } catch (error) {
-          syncingAppointmentIds.current.delete(item.appointmentId!);
-          console.error("Could not sync scheduled appointment to OPD queue:", error);
-        }
-      })
-    );
-  }, [allAppointments, liveOpdQueue, selectedQueueDate, todayStr, upsertOpdQueueMutation]);
 
   // Map of opd_visit_id / reference_number / phone to prescription & last visit tracking
   const { prescriptionByVisitId, prescriptionByUhid, prescriptionByPhone, patientLastVisitMap } = useMemo(() => {
@@ -905,6 +721,8 @@ export default function OPDManagementPage() {
   const [existingPatientFound, setExistingPatientFound] = useState<Patient | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [successNotification, setSuccessNotification] = useState<string | null>(null);
+  const [operationError, setOperationError] = useState<string | null>(null);
+  useEffect(() => { if (!successNotification) return; const timer = window.setTimeout(() => setSuccessNotification(null), 4500); return () => window.clearTimeout(timer); }, [successNotification]);
 
   // Load Queue & Active Doctor from Local Storage on mount and auto-sync on updates
   useEffect(() => {
@@ -915,84 +733,17 @@ export default function OPDManagementPage() {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) {
             // Immediate synchronous deduplication so UI never flashes duplicate records
-            const rawDeduped = deduplicateOpdQueue(parsed);
-
-            // Only query B+ tree `by_phone` for queue items missing a valid CRX UHID
-            const phonesNeedingRef = Array.from(
-              new Set(
-                rawDeduped
-                  .filter((item: any) => {
-                    const u = (item.uhid || "").trim().toUpperCase();
-                    return (!u || u.startsWith("CH")) && item.phone?.trim();
-                  })
-                  .map((item: any) => item.phone.trim())
-              )
-            );
-            let phoneToRef = new Map<string, string>();
-            if (phonesNeedingRef.length > 0) {
-              try {
-                const refObj = await getPhoneRefMap(phonesNeedingRef);
-                phoneToRef = new Map(Object.entries(refObj));
-              } catch (_) { }
-            }
+            const rawDeduped = deduplicateOpdQueue(parsed.filter((item: OPDQueueItem) => !String(item.id || "").startsWith("appointment_")));
 
             let changed = rawDeduped.length !== parsed.length;
             const updated = rawDeduped.map((item: any) => {
-              let uhid = (item.uhid || "").replace(/^CH/i, "CRX");
-              const cleanPhone = (item.phone || "").trim();
-
-              // Repair UHID from authoritative database record if available
-              if (phoneToRef.has(cleanPhone)) {
-                const dbRef = phoneToRef.get(cleanPhone);
-                if (dbRef && dbRef !== uhid) {
-                  uhid = dbRef;
-                  changed = true;
-                }
-              } else if (cleanPhone === "1234567890" && uhid !== "CRX0001") {
-                uhid = "CRX0001";
-                changed = true;
-              } else if (cleanPhone === "1234567899" && uhid !== "CRX0002") {
-                uhid = "CRX0002";
-                changed = true;
-              } else if (cleanPhone === "7796308778" && uhid !== "CRX0003") {
-                uhid = "CRX0003";
-                changed = true;
-              } else if ((cleanPhone === "9665651439" || cleanPhone === "966561439" || (item.name || "").toLowerCase().includes("varnerkar") || (item.name || "").toLowerCase().includes("saurangpate") || uhid === "CRX4469" || uhid === "CRX7494") && uhid !== "CRX0069") {
-                uhid = "CRX0069";
-                changed = true;
-              }
-
-              if (uhid !== item.uhid) changed = true;
-              const status = item.status === "Ready" ? "Waiting" : (item.status || "Waiting");
+              const status = item.status || "Waiting";
               if (status !== item.status) changed = true;
-              return { ...item, uhid, status };
+              return { ...item, status };
             });
 
-            // Universal deduplication and Samiksha normalization
             const finalQueue = deduplicateOpdQueue(updated);
             if (finalQueue.length !== parsed.length) changed = true;
-
-            // Repair and reassign sequential tokens PER DOCTOR per day
-            const doctorDateGroups = new Map<string, any[]>();
-            finalQueue.forEach((item: any) => {
-              const d = getItemLocalDate(item.registeredAt) || "nodate";
-              const docKey = getDoctorKey(item.doctor);
-              const groupKey = `${d}_${docKey}`;
-              if (!doctorDateGroups.has(groupKey)) doctorDateGroups.set(groupKey, []);
-              doctorDateGroups.get(groupKey)!.push(item);
-            });
-
-            doctorDateGroups.forEach((items) => {
-              // Sort chronologically (earliest first)
-              items.sort((a, b) => new Date(a.registeredAt || 0).getTime() - new Date(b.registeredAt || 0).getTime());
-              items.forEach((it, idx) => {
-                const expectedToken = String(idx + 1).padStart(2, "0");
-                if (it.token !== expectedToken) {
-                  it.token = expectedToken;
-                  changed = true;
-                }
-              });
-            });
 
             setQueue(finalQueue);
             if (changed) {
@@ -1042,7 +793,7 @@ export default function OPDManagementPage() {
   // Real-time synchronization from Convex DB across all devices
   useEffect(() => {
     if (liveOpdQueue && Array.isArray(liveOpdQueue)) {
-      const mapped: OPDQueueItem[] = liveOpdQueue.map((item: any) => ({
+      const mapped: OPDQueueItem[] = liveOpdQueue.filter((item: any) => !String(item.queue_id || "").startsWith("appointment_")).map((item: any) => ({
         id: item.queue_id || item._id,
         token: item.token || "01",
         uhid: item.uhid || "",
@@ -1060,7 +811,7 @@ export default function OPDManagementPage() {
         department: item.department || "",
         priority: item.priority || "Normal",
         visitType: item.visitType || "New Registration",
-        status: item.status === "Ready" ? "Waiting" : (item.status || "Waiting"),
+        status: item.status || "Waiting",
         vitals: item.vitals || {},
         consultationFee: item.consultationFee,
         paymentMode: item.paymentMode,
@@ -1160,11 +911,12 @@ export default function OPDManagementPage() {
   };
 
   // Submit OPD Registration
-  const handleRegisterPatient = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRegisterPatient = async (values: RegistrationValues, selectedPatient: Patient | null) => {
+    const configuredDoctor = DOCTORS.find(d => d.name === values.doctor);
+    const formData = { ...values, ageUnit: "years" as const, email: "", whatsapp_number: "", department: configuredDoctor?.specialty || "", priority: "Normal" as const, visitType: selectedPatient ? "Routine Follow-up" as const : "New Registration" as const, bp: "", pulse: "", spo2: "", height: "", weight: "", temperature: "" };
+    const existingPatientFound = selectedPatient;
     const cleanPhone = formData.phone.replace(/\D/g, "");
-    const isDocGyn = isShillpaDoctor(formData.doctor);
-    const effectiveSex: "Male" | "Female" | "Other" = isDocGyn ? "Female" : formData.sex;
+    const effectiveSex = selectedPatient ? selectedPatient.sex as "Male" | "Female" | "Other" : formData.sex;
     if (!formData.name.trim()) {
       alert("Please enter patient name.");
       return;
@@ -1196,7 +948,9 @@ export default function OPDManagementPage() {
 
         patientId = res ? String(res) : undefined;
         // Check if patient reference exists in database
-        if (patientId) {
+        if (existingPatientFound?.reference_number) {
+          uhid = existingPatientFound.reference_number.replace(/^CH/i, "CRX");
+        } else if (patientId) {
           const pt = await getPatientById(patientId);
           if (pt?.reference_number) {
             uhid = pt.reference_number.replace(/^CH/i, "CRX");
@@ -1211,7 +965,7 @@ export default function OPDManagementPage() {
           }
         }
       } catch (convexErr) {
-        throw new Error("Could not register the patient. Please try again before adding them to the queue.", { cause: convexErr });
+        throw new Error("Could not save the patient record. Please try again.");
       }
 
       // 2. Next Token number for the day (guaranteed unique sequential)
@@ -1236,9 +990,8 @@ export default function OPDManagementPage() {
         const qUhid = (q.uhid || "").trim().toUpperCase();
         const qName = (q.name || "").trim().toLowerCase();
         return (
-          (cleanPhone && qPhone === cleanPhone) ||
           (uhid && qUhid === uhid.toUpperCase()) ||
-          (qName === formData.name.trim().toLowerCase())
+          (cleanPhone && qPhone === cleanPhone && qName === formData.name.trim().toLowerCase())
         );
       });
 
@@ -1260,10 +1013,8 @@ export default function OPDManagementPage() {
           status: existingInToday.status === "Cancelled" ? "Waiting" : existingInToday.status,
         };
         const updatedQueue = freshQueue.map((q) => (q.id === existingInToday.id ? updatedItem : q));
+        await upsertOpdQueueMutation(updatedItem);
         saveQueue(updatedQueue);
-        try {
-          await upsertOpdQueueMutation(updatedItem);
-        } catch (_) {}
 
         setSuccessNotification(`Patient ${existingInToday.name} is already registered in today's queue (Token #${existingInToday.token}). Details updated!`);
         setFormData({
@@ -1287,6 +1038,8 @@ export default function OPDManagementPage() {
           temperature: "",
         });
         setExistingPatientFound(null);
+        setSelectedQueueDate(today);
+        setActiveTab("queue");
         return;
       }
 
@@ -1320,7 +1073,7 @@ export default function OPDManagementPage() {
           spo2: formData.spo2.trim() || undefined,
           height: formData.height.trim() || undefined,
           weight: formData.weight.trim() || undefined,
-          bmi: calculatedBMI || undefined,
+          bmi: undefined,
           temperature: formData.temperature.trim() || undefined,
         },
         consultationFee: 0,
@@ -1330,13 +1083,8 @@ export default function OPDManagementPage() {
       };
 
       const updatedQueue = [newItem, ...queue];
+      await upsertOpdQueueMutation(newItem);
       saveQueue(updatedQueue);
-
-      try {
-        await upsertOpdQueueMutation(newItem);
-      } catch (err) {
-        console.warn("Could not sync new registration to Convex:", err);
-      }
 
       // Notification banner and switch directly to queue without popup/slip prompt
       setSuccessNotification(`Patient ${newItem.name} registered with Token #${tokenNumber}! Added to OPD Queue.`);
@@ -1368,7 +1116,7 @@ export default function OPDManagementPage() {
       setExistingPatientFound(null);
     } catch (err: any) {
       console.error("Error registering OPD patient:", err);
-      alert("Registration failed: " + (err.message || "Unknown error"));
+      throw new Error("Registration failed: " + (err.message || "Unknown error"));
     } finally {
       setSubmitting(false);
     }
@@ -1380,8 +1128,10 @@ export default function OPDManagementPage() {
     saveQueue(updated);
     try {
       await updateOpdQueueStatusMutation({ queue_id: id, status: newStatus });
+      setSuccessNotification(`OPD status updated to ${newStatus}.`);
     } catch (err) {
       console.warn("Could not sync status update to Convex:", err);
+      setOperationError("Could not save the OPD status. Refresh the queue and try again.");
     }
   };
 
@@ -1406,39 +1156,16 @@ export default function OPDManagementPage() {
             id: apptId as any,
             status: "CANCELLED",
           });
-        } catch (_) {}
+        } catch (error) {
+          console.warn("Could not cancel linked appointment:", error);
+          setOperationError("The linked appointment could not be cancelled. Review its status.");
+        }
       }
       await removeOpdQueueMutation({ queue_id: id });
+      setSuccessNotification("Patient removed from the OPD queue.");
     } catch (err) {
       console.warn("Could not delete queue item from Convex:", err);
-    }
-  };
-
-  // Payment status toggle for queue items
-  const togglePaymentStatus = async (id: string) => {
-    let targetItem: OPDQueueItem | undefined;
-    setQueue((prevQueue) => {
-      const updated = prevQueue.map((item) => {
-        if (item.id === id) {
-          const isCurrentlyPaid =
-            item.paymentStatus === "PAID" ||
-            (item.paymentStatus !== "PENDING" && paidUhidSet.has((item.uhid || "").trim().toUpperCase()));
-          const nextStatus = isCurrentlyPaid ? "PENDING" : "PAID";
-          const updatedItem = { ...item, paymentStatus: nextStatus as any };
-          targetItem = updatedItem;
-          return updatedItem;
-        }
-        return item;
-      });
-      saveQueue(updated);
-      return updated;
-    });
-    if (targetItem) {
-      try {
-        await upsertOpdQueueMutation(targetItem);
-      } catch (err) {
-        console.warn("Could not sync payment status update to Convex:", err);
-      }
+      setOperationError("Could not remove the patient from the queue. Refresh and try again.");
     }
   };
 
@@ -1472,26 +1199,10 @@ export default function OPDManagementPage() {
     setSubmitting(true);
     try {
       const today = getTodayString();
-      let uhid = "";
-      let patientId: string | undefined = undefined;
-      let existingPt: any = null;
-
-      try {
-        let pt = await getPatientByPhoneNumber(appt.phone?.trim() || "", appt.name?.trim());
-        if (pt) {
-          existingPt = pt;
-          patientId = pt.id;
-          uhid = (pt.reference_number || "").replace(/^CH/i, "CRX");
-          if (uhid === "CRX0002" && pt.name?.toLowerCase() !== "testing") {
-            uhid = "CRX0003";
-          }
-        } else {
-          // If patient does not exist yet, fetch the guaranteed next unique reference
-          uhid = await getNextPatientReference();
-        }
-      } catch (e) {
-        uhid = await getNextPatientReference();
-      }
+      const pt = await getPatientByPhoneNumber(appt.phone?.trim() || "", appt.name?.trim()) || await getOrCreatePatient({ name: appt.name.trim(), phone_number: appt.phone.trim(), age: Number(customVitals?.age || appt.age) || 0, sex: customVitals?.sex || (isShillpaDoctor(appt.doctor_name) ? "Female" : "Male"), address: appt.address || undefined });
+      const existingPt = pt;
+      const patientId = pt.id;
+      const uhid = (pt.reference_number || "").replace(/^CH/i, "CRX");
 
       let freshQueue = queue;
       try {
@@ -1508,21 +1219,13 @@ export default function OPDManagementPage() {
         (q) => getItemLocalDate(q.registeredAt) === today && getDoctorKey(q.doctor) === targetDocKey
       );
 
-      const existingInToday = doctorTodayItems.find((q) => q.appointmentId === appt._id);
-
-      if (existingInToday) {
-        setSuccessNotification(`${appt.name || "Patient"} is already in today's OPD queue (Token #${existingInToday.token}).`);
-        setCheckInModalAppt(null);
-        return;
-      }
-
       const existingTokens = doctorTodayItems
         .map((q) => parseInt(q.token, 10))
         .filter((n) => !isNaN(n) && n > 0);
       const nextToken = existingTokens.length > 0 ? Math.max(...existingTokens) + 1 : 1;
       const tokenNumber = String(nextToken).padStart(2, "0");
 
-      const dept = docName.toLowerCase().includes("shillpa")
+      const dept = docName.toLowerCase().includes("shillpa") || docName.toLowerCase().includes("shilpa")
         ? "Obstetrics & Gynaecology"
         : "Orthopaedics & Joint Replacement";
 
@@ -1535,7 +1238,7 @@ export default function OPDManagementPage() {
         name: appt.name?.trim() || "Appointment Patient",
         age: customVitals?.age?.trim() || (appt.age !== undefined && appt.age !== null ? String(appt.age) : "—"),
         ageUnit: "years",
-        sex: customVitals?.sex || (isShillpaDoctor(docName) ? "Female" : "Male"),
+        sex: (existingPt?.sex as "Male" | "Female" | "Other") || customVitals?.sex || (isShillpaDoctor(docName) ? "Female" : "Male"),
         phone: appt.phone?.trim() || "",
         address: appt.address?.trim() || "",
         doctor: docName,
@@ -1557,27 +1260,9 @@ export default function OPDManagementPage() {
         time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
       };
 
-      const updatedQueue = [newItem, ...queue];
-      saveQueue(updatedQueue);
-
-      try {
-        await upsertOpdQueueMutation(newItem);
-        // Remove any placeholder appointment queue item to avoid duplicate records
-        await removeOpdQueueMutation({ queue_id: `appointment_${appt._id}` });
-      } catch (err) {
-        console.warn("Could not sync check-in to Convex:", err);
-      }
-
-      try {
-        await updateAppointmentMutation({
-          id: appt._id,
-          status: "CONFIRMED",
-        });
-      } catch (updateErr) {
-        console.warn("Could not update appointment status in Convex:", updateErr);
-      }
-
-      setSuccessNotification(`Appointment checked in! Token #${tokenNumber} assigned to ${newItem.name}.`);
+      const result = await checkInAppointmentMutation({ appointmentId: appt._id, item: newItem });
+      if (!result.already) saveQueue([{ ...newItem, token: result.token }, ...queue]);
+      setSuccessNotification(result.already ? `${newItem.name} is already checked in (Token #${result.token}).` : `Appointment checked in! Token #${result.token} assigned to ${newItem.name}.`);
       setCheckInModalAppt(null);
     } catch (err) {
       console.error("Failed to check in appointment:", err);
@@ -1632,45 +1317,9 @@ export default function OPDManagementPage() {
     router.push(`/admin/prescription?${params.toString()}`);
   };
 
-  // Launch Hospital Billing pre-filled from OPD (Consultation charge added in Billing)
-  const startBilling = async (item: OPDQueueItem) => {
-    let prescriptionId = "";
-    let consultationFee = "";
-    try {
-      const prescriptions = await getPrescriptionsByPatient(item.uhid);
-      const linkedPrescription = prescriptions
-        .filter((prescription) => prescription.opd_visit_id === item.id)
-        .sort((a, b) => new Date(b.prescription_date || b.created_at || 0).getTime() - new Date(a.prescription_date || a.created_at || 0).getTime())[0];
-      if (linkedPrescription?.id) {
-        prescriptionId = linkedPrescription.id;
-        const prescriptionBill = await getBillByPrescriptionId(linkedPrescription.id);
-        const feeItem = prescriptionBill?.items?.find((billItem: any) =>
-          billItem.item_type === "consultation" || /consultation|registration fee/i.test(billItem.description || "")
-        );
-        if (feeItem) {
-          const fee = Number(feeItem.unit_price ?? feeItem.total ?? 0);
-          if (Number.isFinite(fee) && fee > 0) consultationFee = String(fee);
-        }
-      }
-    } catch (error) {
-      console.warn("Could not load the prescription consultation fee for billing:", error);
-    }
-
-    const params = new URLSearchParams({
-      tab: "opd",
-      patientName: item.name,
-      phoneNumber: item.phone,
-      age: item.age,
-      sex: item.sex,
-      doctorName: item.doctor,
-      uhid: item.uhid,
-      token: item.token,
-      visitType: item.visitType,
-      opdVisitId: item.id,
-    });
-    if (prescriptionId) params.set("prescriptionId", prescriptionId);
-    if (consultationFee) params.set("consultationFee", consultationFee);
-    router.push(`/admin/billing?${params.toString()}`);
+  // Open patient management without leaving the queue.
+  const startBilling = (item: OPDQueueItem) => {
+    setPatientPanel({ item, params: "" });
   };
 
   // Print OPD Card / Slip
@@ -1929,7 +1578,10 @@ export default function OPDManagementPage() {
       visitType: "Routine Follow-up",
     }));
     setExistingPatientFound(pt);
-    setActiveTab("register");
+    setRegistrationPatient(pt);
+    setRegistrationMode("walkin");
+    setActiveTab("queue");
+    setRegistrationOpen(true);
   };
 
   return (
@@ -1943,7 +1595,7 @@ export default function OPDManagementPage() {
             <p className="mt-1 text-base text-slate-500">{activeTab === "waitingQueue" ? "Patients currently in clinic awaiting consultation." : activeTab === "queue" ? `${hospitalConfig.legalName} · Outpatient consultations and live queue.` : activeTab === "billingQueue" ? "Patients move here automatically after their consultation is completed." : activeTab === "appointments" ? "Review arrivals and check scheduled patients into the OPD queue." : activeTab === "register" ? "Create a patient record and add them to today’s consultation queue." : "Find a patient record and continue their care."}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button onClick={() => setActiveTab("register")} className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#176e56] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#155944]">
+            <button onClick={() => { setRegistrationPatient(null); setRegistrationMode("walkin"); setActiveTab("queue"); setRegistrationOpen(true); }} className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#176e56] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#155944]">
               <UserPlus className="h-4 w-4" />New patient
             </button>
             <Link href="/admin/prescription" className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 shadow-sm transition hover:border-emerald-200 hover:bg-emerald-50/50 hover:text-emerald-800">
@@ -1962,7 +1614,6 @@ export default function OPDManagementPage() {
               ["waitingQueue", <Clock key="waitingQueue" className="h-4 w-4 shrink-0 text-amber-600" />, `Waiting queue${waitingQueueCount ? ` · ${waitingQueueCount}` : ""}`],
               ["billingQueue", <Receipt key="billingQueue" className="h-4 w-4 shrink-0" />, `Billing queue${todayQueueSummary.completed ? ` · ${todayQueueSummary.completed}` : ""}`],
               ["appointments", <Calendar key="appointments" className="h-4 w-4 shrink-0" />, `Appointments${todayAppointments.length ? ` · ${todayAppointments.length}` : ""}`],
-              ["register", <UserPlus key="register" className="h-4 w-4 shrink-0" />, "Walk-in registration"],
               ["directory", <Users key="directory" className="h-4 w-4 shrink-0" />, "Patient directory"],
             ] as const).map(([tab, icon, label]) => (
               <button key={tab} onClick={() => setActiveTab(tab)} className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-t-lg px-3 py-2.5 text-sm font-semibold transition whitespace-nowrap ${activeTab === tab ? "text-emerald-800" : "text-slate-500 hover:text-slate-800"}`}>
@@ -1979,7 +1630,7 @@ export default function OPDManagementPage() {
                   setSelectedDoctorFilter("All");
                   try { localStorage.setItem("cortex_opd_doctor_filter", "All"); } catch {}
                 }}
-                className={`h-6 rounded-md px-2.5 font-semibold transition whitespace-nowrap \${selectedDoctorFilter === "All" ? "bg-emerald-50 text-emerald-800 border border-emerald-300" : "text-slate-500 hover:bg-slate-50 border border-transparent"}`}
+                className={`h-6 rounded-md px-2.5 font-semibold transition whitespace-nowrap ${selectedDoctorFilter === "All" ? "bg-emerald-50 text-emerald-800 border border-emerald-300" : "text-slate-500 hover:bg-slate-50 border border-transparent"}`}
               >
                 All doctors
               </button>
@@ -2006,7 +1657,7 @@ export default function OPDManagementPage() {
                         ? isGyn
                           ? "bg-pink-50 text-pink-700 border border-pink-300 shadow-2xs font-bold"
                           : "bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs font-bold"
-                        : "text-slate-500 hover:bg-slate-50 border border-transparent"
+                        : isGyn ? "bg-pink-50/50 text-pink-700 border border-pink-200 hover:bg-pink-100" : "bg-emerald-50/50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
                     }`}
                   >
                     <span className={`w-1.5 h-1.5 rounded-full ${isGyn ? "bg-pink-500" : "bg-emerald-500"}`} />
@@ -2019,27 +1670,8 @@ export default function OPDManagementPage() {
         </div>
       </header>
 
-      {/* SUCCESS NOTIFICATION BANNER */}
-      {successNotification && (
-        <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-4 flex items-center justify-between text-emerald-900 shadow-sm animate-in fade-in duration-200">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
-              <CheckCircle2 className="w-5 h-5" />
-            </div>
-            <div>
-              <p className="text-sm font-bold">{successNotification}</p>
-              <p className="text-xs text-emerald-700">Patient added to queue. Consultation charge will be applied during final Hospital Billing.</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSuccessNotification(null)}
-            className="text-xs font-semibold px-3 py-1 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg transition"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {successNotification && <div role="status" className="fixed bottom-6 right-6 z-[60] flex max-w-md items-center gap-3 rounded-xl border border-emerald-200 bg-white px-5 py-4 text-sm font-semibold text-emerald-900 shadow-lg"><CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />{successNotification}<button type="button" aria-label="Dismiss notification" onClick={() => setSuccessNotification(null)} className="ml-2 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button></div>}
+      {operationError && <div role="alert" className="fixed bottom-6 left-6 z-[60] flex max-w-md items-center gap-3 rounded-xl border border-red-200 bg-white px-5 py-4 text-sm font-semibold text-red-800 shadow-lg">{operationError}<button type="button" aria-label="Dismiss error" onClick={() => setOperationError(null)} className="ml-2 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button></div>}
 
       {/* TAB 1: OPD PATIENT QUEUE */}
       {(activeTab === "queue" || activeTab === "waitingQueue" || activeTab === "billingQueue") && (
@@ -2195,7 +1827,7 @@ export default function OPDManagementPage() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setActiveTab("register")}
+                  onClick={() => { setRegistrationPatient(null); setRegistrationMode("walkin"); setActiveTab("queue"); setRegistrationOpen(true); }}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-sm"
                 >
                   + Register Patient
@@ -2225,10 +1857,7 @@ export default function OPDManagementPage() {
                         if (!rxName) return false;
                         const rxClean = withoutTitle(rxName);
                         const itemName = withoutTitle(item.name || "");
-                        if (rxClean === itemName) return true;
-                        const itemFirst = itemName.split(/\s+/)[0];
-                        const rxFirst = rxClean.split(/\s+/)[0];
-                        return itemFirst.length >= 3 && itemFirst === rxFirst;
+                        return rxClean.replace(/\s+/g, ' ') === itemName.replace(/\s+/g, ' ');
                       };
 
                       const queueItemDate = getItemLocalDate(item.registeredAt) || todayStr;
@@ -2242,7 +1871,7 @@ export default function OPDManagementPage() {
                       // Prior prescriptions from past visits are not today's consultation.
                       if (!linkedRx && uhidNorm) {
                         const candidate = prescriptionByUhid.get(uhidNorm);
-                        if (candidate && isNameCompatible(candidate.patient_name)) {
+                        if (candidate && isNameCompatible(candidate.patient_name) && (!candidate.reference_number || !uhidNorm || candidate.reference_number.trim().toUpperCase() === uhidNorm)) {
                           const candidateDate = candidate.prescription_date || (candidate.created_at ? String(candidate.created_at).split("T")[0] : "");
                           if (candidateDate === queueItemDate) {
                             linkedRx = candidate;
@@ -2258,7 +1887,7 @@ export default function OPDManagementPage() {
                         const queueRef = uhidNorm.replace(/^CH/, "CRX");
                         const sameReference = candidateRef && queueRef && candidateRef === queueRef;
                         const sameFullName = candidate?.patient_name && withoutTitle(candidate.patient_name) === withoutTitle(item.name || "");
-                        if (candidate && isNameCompatible(candidate.patient_name) && (sameReference || sameFullName)) {
+                        if (candidate && isNameCompatible(candidate.patient_name) && (sameReference || sameFullName) && (!candidate.reference_number || !uhidNorm || candidate.reference_number.trim().toUpperCase() === uhidNorm)) {
                           const candidateDate = candidate.prescription_date || (candidate.created_at ? String(candidate.created_at).split("T")[0] : "");
                           if (candidateDate === queueItemDate) {
                             linkedRx = candidate;
@@ -2269,9 +1898,11 @@ export default function OPDManagementPage() {
                       const hasPrescription = !!linkedRx;
                       const effectiveStatus = (hasPrescription && item.status !== "Cancelled")
                         ? "Completed"
-                        : (item.status === "Ready" ? "Waiting" : item.status);
+                        : item.status;
 
-                      const isPaid = item.paymentStatus === "PAID" || (item.paymentStatus !== "PENDING" && paidUhidSet.has((item.uhid || "").trim().toUpperCase()));
+                      const visitPayment = paymentByVisit.get(item.id);
+                      const isPaid = !!visitPayment && visitPayment.paid > 0 && visitPayment.due <= 0;
+                      const isPartial = !!visitPayment && visitPayment.paid > 0 && visitPayment.due > 0;
                       const statusStyle =
                         effectiveStatus === "Waiting"
                           ? "bg-amber-50 text-amber-800 border-amber-100"
@@ -2296,9 +1927,9 @@ export default function OPDManagementPage() {
                       return <tr key={item.id} className="group transition-colors hover:bg-[#fbfdfb]">
                         <td className="px-5 py-4 text-sm tabular-nums text-[#829188]">{String(displayedQueue.length - index).padStart(2, "0")}</td>
                         <td className="px-4 py-4">
-                          <div className="flex min-w-[205px] items-center">
+                          <div className="flex min-w-[205px] items-center justify-between gap-4">
                             <span className="min-w-0">
-                              <b className="block truncate text-base font-bold text-[#50675a]">{item.name}</b>
+                              <button type="button" onClick={() => startBilling(item)} className="block truncate text-left text-base font-bold text-[#176e56] hover:underline" aria-label={`Open patient details for ${item.name}`}>{item.name}</button>
                               {item.uhid ? (
                                 <span className="mt-1 block text-sm font-medium text-slate-500">{item.uhid}</span>
                               ) : null}
@@ -2308,6 +1939,7 @@ export default function OPDManagementPage() {
                                 </span>
                               )}
                             </span>
+                            <button type="button" onClick={() => openVitals(item)} title="Add or edit vitals" aria-label={`Add or edit vitals for ${item.name}`} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:bg-emerald-50 hover:text-emerald-700"><Info className="h-4 w-4" /></button>
                           </div>
                         </td>
                         <td className="px-4 py-4">
@@ -2360,11 +1992,10 @@ export default function OPDManagementPage() {
                             {item.department || "General consultation"}
                           </span>
                         </td>
-                        <td className="px-4 py-4">{activeTab === "billingQueue" ? <span className={`inline-flex rounded-full border px-3 py-2 text-xs font-semibold ${statusStyle}`}>● Completed</span> : <select aria-label={`Status for ${item.name}`} value={effectiveStatus} onChange={(e) => updateStatus(item.id, e.target.value as any)} className={`max-w-[165px] rounded-full border px-3 py-2 text-xs font-semibold outline-none ${statusStyle}`}><option value="Waiting">● Waiting</option><option value="In Consultation">● In consultation</option><option value="Completed">● Completed</option><option value="Cancelled">● Cancelled</option></select>}</td>
+                        <td className="px-4 py-4">{activeTab === "billingQueue" ? <span className={`inline-flex rounded-full border px-3 py-2 text-xs font-semibold ${statusStyle}`}>● Completed</span> : <select aria-label={`Status for ${item.name}`} value={effectiveStatus} onChange={(e) => updateStatus(item.id, e.target.value as any)} className={`max-w-[165px] rounded-full border px-3 py-2 text-xs font-semibold outline-none ${statusStyle}`}><option value="Waiting">● Waiting</option><option value="Ready">● Ready</option><option value="In Consultation">● In consultation</option><option value="Completed">● Completed</option><option value="Cancelled">● Cancelled</option></select>}</td>
                         <td className="px-5 py-3.5"><div className="flex items-center justify-end gap-1.5">
-                          <button type="button" onClick={() => togglePaymentStatus(item.id)} title={isPaid ? "Payment received; click to mark pending" : "Mark payment received"} aria-label={isPaid ? `Payment received for ${item.name}` : `Payment pending for ${item.name}`} className={`grid h-8 w-8 place-items-center rounded-lg border transition ${isPaid ? "border-emerald-100 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "border-slate-200 bg-white text-slate-400 hover:bg-slate-50"}`}><CheckCircle2 className="h-4 w-4" /></button>
-                          <button type="button" onClick={() => startBilling(item)} title="Open billing" className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#dce9df] bg-white px-3 text-xs font-semibold text-[#4d8063] transition hover:bg-[#f1f8f2]"><Receipt className="h-4 w-4"/>Bill</button>
-                          <button type="button" onClick={() => startPrescription(item, linkedRx?._id || linkedRx?.id, !!lastVisitInfo)} title={hasPrescription ? "View prescription" : "Create prescription"} className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#176e56] px-3 text-xs font-semibold text-white transition hover:bg-[#155944]"><FileText className="h-4 w-4"/>{hasPrescription ? "View Rx" : "Prescription"}</button>
+                          <div className="flex flex-col items-center gap-1"><button type="button" onClick={() => startBilling(item)} title={isPaid ? "Open paid bill" : "Open billing"} className={`inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-semibold transition ${isPaid ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "border-[#dce9df] bg-white text-[#4d8063] hover:bg-[#f1f8f2]"}`}>{isPaid ? <CheckCircle2 className="h-4 w-4" /> : <Receipt className="h-4 w-4"/>}{isPaid ? "Paid" : "Bill"}</button>{isPartial && <span className="inline-flex whitespace-nowrap items-center gap-1 text-[11px] font-semibold text-amber-700">Part paid</span>}</div>
+                          <button type="button" onClick={() => startPrescription(item, linkedRx?._id || linkedRx?.id, !!lastVisitInfo)} title={hasPrescription ? "View prescription" : "Create prescription"} className={`inline-flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-semibold text-white transition ${isShillpaDoctor(item.doctor) ? "bg-pink-700 hover:bg-pink-800" : "bg-[#176e56] hover:bg-[#155944]"}`}><FileText className="h-4 w-4"/>{hasPrescription ? "View Rx" : "Prescription"}</button>
                           <button type="button" onClick={() => handleDeleteQueueItem(item.id, item.name)} title="Remove duplicate/cancelled patient from queue" className="grid h-8 w-8 place-items-center rounded-lg border border-transparent text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"><Trash2 className="h-4 w-4" /></button>
                         </div></td>
                       </tr>;
@@ -2381,6 +2012,7 @@ export default function OPDManagementPage() {
       {/* TAB: SCHEDULED APPOINTMENTS VIEW */}
       {activeTab === "appointments" && (
         <div className="space-y-4">
+          <div className="flex justify-end"><button type="button" onClick={() => { setRegistrationPatient(null); setRegistrationMode("appointment"); setRegistrationOpen(true); }} className="rounded-xl bg-[#176e56] px-5 py-3 text-sm font-semibold text-white hover:bg-[#155944]">Book Appointment</button></div>
           {/* Controls Bar */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-3 items-center justify-between">
             <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
@@ -2618,338 +2250,7 @@ export default function OPDManagementPage() {
         </div>
       )}
 
-      {/* TAB 2: OPD PATIENT REGISTRATION FORM */}
-      {activeTab === "register" && (
-        <form onSubmit={handleRegisterPatient} className="space-y-6">
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-6">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Patient Registration & OPD Slip</h2>
-                <p className="text-xs text-slate-500">
-                  Enter patient details, select consulting doctor, and record initial vitals.
-                </p>
-              </div>
-              <span className="text-xs text-slate-400">Date: {formatDate(new Date())}</span>
-            </div>
-
-            {/* Found existing patient alert */}
-            {existingPatientFound && (
-              <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl flex items-center justify-between text-xs text-emerald-900">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>
-                    Existing patient found: <strong>{existingPatientFound.name}</strong> ({existingPatientFound.reference_number || "UHID Registered"}). Details pre-filled.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setExistingPatientFound(null)}
-                  className="text-emerald-700 underline font-semibold"
-                >
-                  Clear
-                </button>
-              </div>
-            )}
-
-            {/* Section 1: Demographics */}
-            <div>
-              <h3 className="text-xs font-semibold text-slate-700 mb-3">
-                1. Patient Demographics
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Mobile Number <span className="text-red-500">*</span>
-                    </label>
-                    <span
-                      className={`text-[10px] font-mono font-medium ${
-                        formData.phone.replace(/\D/g, "").length === 10
-                          ? "text-emerald-600"
-                          : formData.phone.replace(/\D/g, "").length > 0
-                          ? "text-amber-600"
-                          : "text-slate-400"
-                      }`}
-                    >
-                      {formData.phone.replace(/\D/g, "").length}/10 digits
-                    </span>
-                  </div>
-                  <PatientSearchInput
-                    value={formData.phone}
-                    searchType="phone"
-                    onChange={(val) => setFormData({ ...formData, phone: val.replace(/\D/g, "").slice(0, 10) })}
-                    onSelectPatient={handleAutoFillPatient}
-                    useServerSearch
-                    placeholder="10-digit mobile number"
-                    required
-                  />
-                  {formData.phone.replace(/\D/g, "").length > 0 && formData.phone.replace(/\D/g, "").length < 10 && (
-                    <span className="text-[10px] text-amber-600 font-medium mt-0.5 block">
-                      10 digits compulsory ({10 - formData.phone.replace(/\D/g, "").length} more needed)
-                    </span>
-                  )}
-                  {formData.phone.replace(/\D/g, "").length === 10 && (
-                    <span className="text-[10px] text-emerald-600 font-medium mt-0.5 block flex items-center gap-1">
-                      ✓ Valid 10-digit mobile number
-                    </span>
-                  )}
-                  {formData.phone.replace(/\D/g, "").length === 0 && (
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">10-digit mobile number compulsory</span>
-                  )}
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Full Name <span className="text-red-500">*</span>
-                  </label>
-                  <PatientSearchInput
-                    value={formData.name}
-                    searchType="name"
-                    onChange={(val) => setFormData({ ...formData, name: val })}
-                    onSelectPatient={handleAutoFillPatient}
-                    useServerSearch
-                    placeholder="Enter or search patient name..."
-                    required
-                  />
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Type letters to search or register new patient</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Age</label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="125"
-                      value={formData.age}
-                      onChange={(e) => setFormData({ ...formData, age: e.target.value })}
-                      placeholder="Age"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Gender {isShillpaDoctor(formData.doctor) && (
-                        <span className="text-[10px] text-pink-600 font-bold ml-1">(Auto: Female)</span>
-                      )}
-                    </label>
-                    <select
-                      value={isShillpaDoctor(formData.doctor) ? "Female" : formData.sex}
-                      onChange={(e) => setFormData({ ...formData, sex: e.target.value as any })}
-                      disabled={isShillpaDoctor(formData.doctor)}
-                      className={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none ${
-                        isShillpaDoctor(formData.doctor)
-                          ? "bg-pink-50 border-pink-200 text-pink-900 font-semibold cursor-not-allowed"
-                          : "border-slate-300"
-                      }`}
-                    >
-                      <option value="Male">Male</option>
-                      <option value="Female">Female</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Email ID <span className="text-[10px] text-slate-400 font-normal">(Optional)</span>
-                  </label>
-                  <input
-                    type="email"
-                    value={formData.email}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    placeholder="e.g. patient@gmail.com"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Address / City <span className="text-[10px] text-slate-400 font-normal">(Optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.address}
-                    onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                    placeholder="e.g. Shivaji Nagar, Wardha"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Section 2: Consultation & Doctor Assignment */}
-            <div className="pt-2 border-t border-slate-100">
-              <h3 className="text-xs font-semibold text-slate-700 mb-3">
-                2. Doctor & Consultation Details
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Consulting Doctor</label>
-                  <select
-                    value={formData.doctor}
-                    onChange={(e) => handleDoctorChange(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-medium focus:outline-none"
-                  >
-                    {DOCTORS.map((d) => (
-                      <option key={d.name} value={d.name}>{d.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Department / Specialty</label>
-                  <select
-                    value={formData.department}
-                    onChange={(e) => setFormData({ ...formData, department: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none"
-                  >
-                    {DEPARTMENTS.map((dept) => (
-                      <option key={dept} value={dept}>{dept}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Visit Type</label>
-                  <select
-                    value={formData.visitType}
-                    onChange={(e) => setFormData({ ...formData, visitType: e.target.value as any })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none"
-                  >
-                    <option value="New Registration">New Registration</option>
-                    <option value="Routine Follow-up">Routine Follow-up</option>
-                    <option value="Post-Op Review">Post-Op Review</option>
-                    <option value="Emergency">Emergency</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
-                  <select
-                    value={formData.priority}
-                    onChange={(e) => setFormData({ ...formData, priority: e.target.value as any })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none"
-                  >
-                    <option value="Normal">Normal</option>
-                    <option value="Urgent">Urgent</option>
-                    <option value="Emergency">Emergency</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 3: Clinical Vitals */}
-            <div className="pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                  <Activity className="w-4 h-4 text-emerald-600" />
-                  3. Recorded Vitals (Optional)
-                </h3>
-                <span className="text-[11px] text-slate-400">Auto-transferred to Digital Prescription</span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">BP (mmHg)</label>
-                  <input
-                    type="text"
-                    value={formData.bp}
-                    onChange={(e) => setFormData({ ...formData, bp: e.target.value })}
-                    placeholder="e.g. 120/80"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Pulse (bpm)</label>
-                  <input
-                    type="text"
-                    value={formData.pulse}
-                    onChange={(e) => setFormData({ ...formData, pulse: e.target.value })}
-                    placeholder="e.g. 72"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">SpO₂ (%)</label>
-                  <input
-                    type="text"
-                    value={formData.spo2}
-                    onChange={(e) => setFormData({ ...formData, spo2: e.target.value })}
-                    placeholder="e.g. 98"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Height (cm)</label>
-                  <input
-                    type="number"
-                    value={formData.height}
-                    onChange={(e) => setFormData({ ...formData, height: e.target.value })}
-                    placeholder="e.g. 170"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Weight (kg)</label>
-                  <input
-                    type="number"
-                    value={formData.weight}
-                    onChange={(e) => setFormData({ ...formData, weight: e.target.value })}
-                    placeholder="e.g. 68"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Calculated BMI</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={calculatedBMI ? `${calculatedBMI} kg/m²` : "—"}
-                    className="w-full px-2.5 py-1.5 border border-slate-200 bg-slate-50 rounded-lg text-xs font-semibold text-slate-700"
-                  />
-                </div>
-              </div>
-            </div>
-
-
-
-            {/* Submit Action */}
-            <div className="pt-4 flex items-center justify-end gap-3 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setActiveTab("queue")}
-                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-semibold transition"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-sm transition disabled:opacity-50 flex items-center gap-2"
-              >
-                {submitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    Registering...
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    Generate Token & Add to Queue
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
+      {registrationOpen && <div role="dialog" aria-modal="true" aria-label={registrationMode === "walkin" ? "Register patient" : "Book appointment"} className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(15,23,42,0.5)] p-3 sm:p-5"><div className="max-h-[95vh] w-full max-w-3xl overflow-y-auto"><PatientRegistrationForm key={registrationMode} mode={registrationMode} patients={directoryPatients} initialPatient={registrationPatient} initialDoctor={selectedDoctorFilter} onCancel={() => setRegistrationOpen(false)} onWalkIn={async (values, patient) => { await handleRegisterPatient(values, patient); setRegistrationOpen(false); }} onBooked={() => { setSuccessNotification("Appointment booked successfully."); setRegistrationOpen(false); setActiveTab("appointments"); }} /></div></div>}
 
       {/* TAB 3: PATIENT DIRECTORY */}
       {activeTab === "directory" && (
@@ -3078,6 +2379,20 @@ export default function OPDManagementPage() {
       )}
 
       {/* CHECK-IN WITH VITALS MODAL */}
+      {patientPanel && <PatientManagementModal item={patientPanel.item} onClose={() => setPatientPanel(null)} onBillSaved={() => { setPatientPanel(null); setBillSavedToast(true); }} />}
+      {billSavedToast && <div role="status" className="fixed bottom-6 right-6 z-[60] flex items-center gap-3 rounded-xl border border-emerald-200 bg-white px-5 py-4 text-sm font-semibold text-emerald-900 shadow-lg"><CheckCircle2 className="h-5 w-5 text-emerald-600" />Bill saved<button type="button" aria-label="Dismiss notification" onClick={() => setBillSavedToast(false)} className="ml-2 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button></div>}
+      {vitalsItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={`Vitals for ${vitalsItem.name}`}>
+          <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between"><div><h2 className="text-lg font-bold text-slate-900">Vitals · {vitalsItem.name}</h2><p className="mt-1 text-sm text-slate-500">All fields are optional.</p></div><button type="button" onClick={() => setVitalsItem(null)} aria-label="Close vitals"><X className="h-5 w-5 text-slate-500" /></button></div>
+            <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3">
+              {([ ["bp", "Blood pressure (mmHg)", "120/80"], ["pulse", "Pulse (bpm)", "72"], ["spo2", "SpO₂ (%)", "98"], ["temperature", "Temperature (°F)", "98.6"], ["weight", "Weight (kg)", "65"], ["height", "Height (cm)", "165"], ["bmi", "BMI", "23"] ] as const).map(([key, label, placeholder]) => <label key={key} className="text-sm font-medium text-slate-700">{label}<input value={vitalsDraft[key] || ""} onChange={e => setVitalsDraft(prev => ({ ...prev, [key]: e.target.value }))} placeholder={placeholder} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-600" /></label>)}
+            </div>
+            {vitalsError && <p role="alert" className="mt-3 text-sm text-red-700">{vitalsError}</p>}
+            <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setVitalsItem(null)} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button type="button" disabled={savingVitals} onClick={saveVitals} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{savingVitals ? "Saving…" : "Save vitals"}</button></div>
+          </div>
+        </div>
+      )}
       {checkInModalAppt && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 animate-in fade-in zoom-in-95 duration-200">

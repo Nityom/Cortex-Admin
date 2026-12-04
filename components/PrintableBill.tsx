@@ -500,6 +500,7 @@ const PrintableBill: React.FC<PrintableBillProps> = ({
             <span>Received:</span>
             <span>{formatCurrency(amountPaid)}</span>
           </div>
+          <div className="flex justify-between text-gray-700"><span>Payment mode:</span><span>{paymentTransactions.length ? Array.from(new Set(paymentTransactions.map(t => t.payment_method || 'Not recorded'))).join(', ') : 'Not recorded'}</span></div>
           <div className="flex justify-between font-bold border-t border-gray-800 pt-0.5 text-[8px]">
             <span>Balance:</span>
             <span className={balance > 0 ? 'text-red-600' : 'text-emerald-700'}>{formatCurrency(balance)}</span>
@@ -659,13 +660,13 @@ const PrintableBill: React.FC<PrintableBillProps> = ({
             {paymentTransactions.length > 0 ? (
               paymentTransactions.map((txn, i) => (
                 <div key={i} className="flex justify-between text-[8px] text-gray-600">
-                  <span>Paid ({txn.payment_method || 'Cash'}):</span>
+                  <span>Payment mode: {txn.payment_method || 'Not recorded'}</span>
                   <span>{formatCurrency(txn.amount)}</span>
                 </div>
               ))
             ) : (
               <div className="flex justify-between text-gray-700">
-                <span>Received Amount:</span>
+                <span>Received Amount (mode not recorded):</span>
                 <span>{formatCurrency(amountPaid)}</span>
               </div>
             )}
@@ -864,7 +865,7 @@ const PrintableBill: React.FC<PrintableBillProps> = ({
                         return `${dd}-${mm}-${yyyy}`;
                       })()}
                       <span className="font-bold text-black ml-1.5 uppercase bg-white px-1 rounded border border-gray-300 text-[10px]">
-                        {txn.payment_method || 'Cash'}
+                        {txn.payment_method || 'Not recorded'}
                       </span>
                       {txn.notes && <span className="text-[10px] text-gray-500 ml-1">({txn.notes})</span>}
                     </span>
@@ -874,7 +875,7 @@ const PrintableBill: React.FC<PrintableBillProps> = ({
               </div>
             ) : (
               <div className="flex justify-between text-xs text-gray-700">
-                <span>Received Amount</span>
+                <span>Received Amount (mode not recorded)</span>
                 <span>{formatCurrency(amountPaid)}</span>
               </div>
             )}
@@ -1118,6 +1119,7 @@ const PrintableBill: React.FC<PrintableBillProps> = ({
           </table>
 
           {/* Advance & Payment Receipts Table */}
+          {paymentTransactions.length === 0 && <div className="my-2 text-xs">Mode of payment: Not recorded</div>}
           {paymentTransactions && paymentTransactions.length > 0 && (
             <div className="my-2.5 border border-black text-xs">
               <div className="bg-gray-100 px-2 py-1 border-b border-black font-bold text-[11px] uppercase tracking-wider text-black flex justify-between items-center">
@@ -1169,7 +1171,7 @@ const PrintableBill: React.FC<PrintableBillProps> = ({
                           {displayDate}
                         </td>
                         <td className="py-1 px-2 text-center font-bold text-black uppercase border-r border-black">
-                          {txn.payment_method || "Cash"}
+                          {txn.payment_method || "Not recorded"}
                         </td>
                         <td className="py-1 px-2 text-right font-mono font-bold text-black">
                           {Number(txn.amount).toFixed(2)}

@@ -538,7 +538,7 @@ export const search = query({
                 .take(limit);
             addRows(byPhone);
             if (results.length > 0) return await attachLastVisits(results);
-        } else if (digits.length >= 3 && digits.length === rawTerm.replace(/[\s+-]/g, "").length) {
+        } else if (digits.length >= 2 && digits.length === rawTerm.replace(/[\s+-]/g, "").length) {
             const phonePrefix = await ctx.db
                 .query("patients")
                 .withIndex("by_phone", (q) =>

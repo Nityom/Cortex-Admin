@@ -56,6 +56,12 @@ function StatementContent() {
   const [patientName, setPatientName] = useState('');
 
   useEffect(() => {
+    if (loading || error || bills.length === 0 || searchParams.get('autoPrint') !== 'true') return;
+    const timer = window.setTimeout(() => window.print(), 500);
+    return () => window.clearTimeout(timer);
+  }, [loading, error, bills.length, searchParams]);
+
+  useEffect(() => {
     const fetchBills = async () => {
       const ids = billIdsParam.split(',').filter(Boolean);
       if (ids.length === 0) {
@@ -76,7 +82,7 @@ function StatementContent() {
         // Resolve doctor_name from each bill's linked prescription
         const doctorNameForBill = async (bill: any): Promise<{ signature: string; doctorName: string }> => {
           try {
-            if (bill.prescription_id) {
+            if (bill.prescription_id && !bill.prescription_id.startsWith('OPD_VISIT:') && !['DIRECT_BILL', 'IPD_DIRECT'].includes(bill.prescription_id)) {
               const rx = await convex.query(api.prescriptions.getById, { id: bill.prescription_id as any });
               if (rx?.doctor_name) {
                 const isGyn = /shillpa|shilpa|anjali|gyn/i.test(rx.doctor_name);

@@ -805,7 +805,10 @@ function PrintPrescriptionContent() {
       prescriptionData.investigation
     );
     if (!hasAny) return null;
-    const investigationDisplay = prescriptionData.investigation?.replace(/\s*\(By:\s*Next Visit[^)]*\)/gi, '');
+    const investigationRows = (prescriptionData.investigation || '').split(/,(?![^()]*\))/).map((entry: string) => {
+      const match = entry.trim().match(/^(.*?)\s*\(By:\s*(.*?)\)\s*$/i);
+      return { name: match ? match[1] : entry.trim(), when: match ? match[2] : '' };
+    }).filter((entry: { name: string }) => entry.name);
     return (
       <div key="clinical_notes" className="advice-box" style={{ marginTop: '6px' }}>
         {prescriptionData.advice && (
@@ -828,8 +831,11 @@ function PrintPrescriptionContent() {
         )}
         {prescriptionData.investigation && (
           <div className="marathi-item" style={{ marginTop: '6px' }}>
-            <span className="marathi-label">चाचणी / Investigations &amp; Tests:</span>
-            <span style={{ fontWeight: 700, color: '#000000' }}>{investigationDisplay}</span>
+            <div className="marathi-label">चाचणी / Investigations &amp; Tests:</div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', marginTop: '3px' }}>
+              <thead><tr style={{ borderBottom: '1px solid #94a3b8' }}><th style={{ padding: '3px 0' }}>Test</th><th style={{ padding: '3px 0' }}>When</th></tr></thead>
+              <tbody>{investigationRows.map((row: { name: string; when: string }, index: number) => <tr key={index} style={{ borderBottom: '1px solid #e2e8f0' }}><td style={{ padding: '3px 0' }}>{row.name}</td><td style={{ padding: '3px 0' }}>{row.when || '—'}</td></tr>)}</tbody>
+            </table>
           </div>
         )}
         {prescriptionData.diet_exercise && (

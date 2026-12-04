@@ -22,18 +22,13 @@ export default function MedicineSearchInput({
   placeholder = 'Type medicine name to search...',
   className = '',
 }: MedicineSearchInputProps) {
-  const [searchTerm, setSearchTerm] = useState(value || '');
+  const searchTerm = value || '';
   const [debouncedQuery, setDebouncedQuery] = useState(value || '');
   const [isOpen, setIsOpen] = useState(false);
   const [openUpward, setOpenUpward] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  // Sync internal searchTerm if parent updates value from outside
-  useEffect(() => {
-    setSearchTerm(value || '');
-  }, [value]);
 
   // Debounce the search query (180ms)
   useEffect(() => {
@@ -105,20 +100,17 @@ export default function MedicineSearchInput({
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
-    setSearchTerm(val);
     onChangeName(val);
     setIsOpen(true);
   };
 
   const handleSelect = (medicine: Medicine) => {
-    setSearchTerm(medicine.name);
     onChangeName(medicine.name);
     onSelectMedicine(medicine);
     setIsOpen(false);
   };
 
   const handleClear = () => {
-    setSearchTerm('');
     onChangeName('');
     setIsOpen(false);
     if (inputRef.current) {

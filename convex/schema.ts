@@ -208,6 +208,16 @@ export default defineSchema({
     .index("by_patient", ["patient_id"])
     .index("by_date", ["payment_date"]),
 
+  payment_transaction_audit: defineTable({
+    bill_id: v.string(),
+    transaction_id: v.id("payment_transactions"),
+    action: v.union(v.literal("CORRECTED")),
+    reason: v.string(),
+    before: v.any(),
+    after: v.any(),
+    changed_at: v.number(),
+  }).index("by_bill", ["bill_id"]),
+
   appointments: defineTable({
     name: v.optional(v.string()),
     phone: v.optional(v.string()),
@@ -467,6 +477,8 @@ export default defineSchema({
     reference_number: v.optional(v.string()),
     prescription_id: v.optional(v.string()),
     investigation_type: v.string(), // "OPG", "IOPAR", "CBCT", "Lateral Ceph", "Blood Test", etc.
+    investigation_status: v.optional(v.string()),
+    report_storage_id: v.optional(v.id("_storage")),
     investigation_date: v.string(), // YYYY-MM-DD
     doctor_name: v.optional(v.string()),
     technician_name: v.optional(v.string()),

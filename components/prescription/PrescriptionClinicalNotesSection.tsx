@@ -49,7 +49,7 @@ export function parseTestsFromTemplate(val: any): Array<{ id: string; name: stri
         if (byMatch) {
           const testName = line.replace(/\((?:by:?\s*)([^)]+)\)/i, '').trim();
           const byVal = byMatch[1].trim();
-          return { name: testName, by_when: byVal.toLowerCase() === 'next visit' ? '' : byVal };
+          return { name: testName, by_when: byVal };
         }
         return { name: line, by_when: '' };
       });
@@ -77,7 +77,7 @@ export function parseTestsFromTemplate(val: any): Array<{ id: string; name: stri
     } else if (typeof item === 'object') {
       const testName = String(item.name || item.test_name || item.test || item.title || '').trim();
       const rawBy = String(item.by_when || item.byWhen || item.timing || '').trim();
-      const byWhen = rawBy.toLowerCase() === 'next visit' ? '' : rawBy;
+      const byWhen = rawBy;
       if (testName) {
         result.push({
           id: `tt_${now}_${idx}`,
@@ -431,7 +431,7 @@ export default function PrescriptionClinicalNotesSection({
     const newItems: TestRequestedItem[] = testNames.map((name, idx) => ({
       id: `${now}_${idx}`,
       name,
-      by_when: '',
+      by_when: 'Next Visit',
     }));
 
     setTestsRequested((prev) => [...prev, ...newItems]);
@@ -462,7 +462,7 @@ export default function PrescriptionClinicalNotesSection({
   return (
     <div className="space-y-3">
       {/* 1. General Advice */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-2 sm:p-2.5 shadow-2xs">
+      <div className="">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           {/* Left Pill Badge: Advice */}
           <div className="px-3.5 py-2 rounded-xl border border-slate-100 bg-slate-50/90 flex items-center gap-2 shrink-0 select-none shadow-2xs w-full sm:w-52">
@@ -597,7 +597,7 @@ export default function PrescriptionClinicalNotesSection({
       </div>
 
       {/* 2. Tests Requested (Auto-suggest + Auto-save) */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-2 sm:p-2.5 shadow-2xs">
+      <div className="">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           {/* Left Pill Badge: Tests Requested */}
           <div className="px-3.5 py-2 rounded-xl border border-slate-100 bg-slate-50/90 flex items-center gap-2 shrink-0 select-none shadow-2xs w-full sm:w-52">
@@ -611,7 +611,7 @@ export default function PrescriptionClinicalNotesSection({
           </div>
 
           {/* Right Pill/Box: Actions + Chips + Input + Clear */}
-          <div className="relative flex-1 min-h-[42px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white flex flex-wrap items-center gap-2 shadow-2xs focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 transition">
+          <div className="relative flex-1 min-h-[48px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white flex flex-wrap items-center gap-2 focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 transition">
             {/* Action Icons: Folder (Templates), Undo */}
             <div className="flex items-center gap-1 text-slate-400 shrink-0">
               <SectionTemplatePicker
@@ -619,7 +619,7 @@ export default function PrescriptionClinicalNotesSection({
                 sectionTitle="Tests Requested"
                 currentValue={
                   testsRequested.length > 0
-                    ? testsRequested.map((t) => ({ name: t.name, by_when: '' }))
+                    ? testsRequested.map((t) => ({ name: t.name, by_when: t.by_when }))
                     : newTestName.trim()
                     ? [{ name: newTestName.trim(), by_when: '' }]
                     : []
@@ -627,7 +627,7 @@ export default function PrescriptionClinicalNotesSection({
                 category={docCategory}
                 align="right"
                 onApplyPreset={(val) => {
-                  const parsed = parseTestsFromTemplate(val);
+                  const parsed = parseTestsFromTemplate(val).map((test) => ({ ...test, by_when: test.by_when || 'Next Visit' }));
                   if (parsed.length > 0) {
                     setTestsRequested((prev) => {
                       const existingNames = new Set(prev.map((t) => t.name.toLowerCase().trim()));
@@ -649,32 +649,6 @@ export default function PrescriptionClinicalNotesSection({
             </div>
 
             <div className="w-px h-4 bg-slate-200 shrink-0 mx-0.5" />
-
-            {/* Test Chips */}
-            {testsRequested.map((t, idx) => (
-              <span
-                key={t.id}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs font-semibold shrink-0 group transition hover:bg-emerald-100 shadow-2xs"
-              >
-                <span className="w-4 h-4 rounded-full bg-emerald-200/80 text-emerald-900 text-[10px] font-bold flex items-center justify-center shrink-0">
-                  {idx + 1}
-                </span>
-                <span className="font-bold text-slate-800">{t.name}</span>
-                {t.by_when && t.by_when !== 'Next Visit' && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white text-emerald-700 border border-emerald-200 font-medium">
-                    {t.by_when}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setTestsRequested((prev) => prev.filter((x) => x.id !== t.id))}
-                  title={`Remove ${t.name}`}
-                  className="text-slate-400 hover:text-rose-600 font-bold ml-0.5 cursor-pointer p-0.5 transition"
-                >
-                  ✕
-                </button>
-              </span>
-            ))}
 
             {/* Inline Input with Auto-Suggest */}
             <div className="relative flex-1 min-w-[200px] flex items-center gap-1.5">
@@ -719,7 +693,7 @@ export default function PrescriptionClinicalNotesSection({
                     }
                   }
                 }}
-                placeholder={testsRequested.length === 0 ? "Add test name (press Enter to add)..." : "Add next test..."}
+                placeholder="Type or select a test"
                 className="flex-1 min-w-[130px] bg-transparent border-none outline-none text-slate-800 text-xs sm:text-sm font-medium placeholder:text-slate-400"
               />
 
@@ -781,6 +755,27 @@ export default function PrescriptionClinicalNotesSection({
               </button>
             </div>
           </div>
+        </div>
+        <div className="mx-auto mt-4 w-full max-w-3xl overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+            <h4 className="text-sm font-semibold text-slate-800">Tests added</h4>
+            <span className="text-sm text-slate-500">{testsRequested.length} {testsRequested.length === 1 ? 'test' : 'tests'}</span>
+          </div>
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 text-left text-xs font-semibold text-slate-500">
+              <tr><th scope="col" className="px-4 py-3">Test</th><th scope="col" className="px-4 py-3">When</th><th scope="col" className="px-4 py-3"><span className="sr-only">Remove</span></th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {testsRequested.length === 0 && <tr><td colSpan={3} className="px-4 py-8 text-center text-slate-500">No tests added yet.</td></tr>}
+              {testsRequested.map((test) => (
+                <tr key={test.id} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-4 font-semibold text-slate-800">{test.name}</td>
+                  <td className="px-4 py-3"><input type="text" value={test.by_when} onChange={(e) => setTestsRequested((prev) => prev.map((item) => item.id === test.id ? { ...item, by_when: e.target.value } : item))} aria-label={`When for ${test.name}`} placeholder="Add timing" className="w-full min-w-[120px] rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500" /></td>
+                  <td className="px-4 py-4 text-right"><button type="button" onClick={() => setTestsRequested((prev) => prev.filter((item) => item.id !== test.id))} aria-label={`Remove ${test.name}`} className="rounded-md p-2 text-rose-600 hover:bg-rose-50 cursor-pointer"><Trash2 className="h-4 w-4" aria-hidden="true" /></button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -1007,7 +1002,7 @@ export default function PrescriptionClinicalNotesSection({
               sectionTitle="Tests Requested"
               currentValue={
                 testsRequested.length > 0
-                  ? testsRequested.map((t) => ({ name: t.name, by_when: '' }))
+                  ? testsRequested.map((t) => ({ name: t.name, by_when: t.by_when }))
                   : newTestName.trim()
                   ? [{ name: newTestName.trim(), by_when: '' }]
                   : []

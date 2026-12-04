@@ -12,13 +12,14 @@ export const list = query({
     let items;
 
     if (args.date) {
-      // Direct indexed lookup using by_registered_at B-tree index
-      const startIso = `${args.date}T00:00:00.000Z`;
-      const endIso = `${args.date}T23:59:59.999Z`;
+      // Queue dates are clinic-local (India), while registeredAt is stored in UTC.
+      const startMs = new Date(`${args.date}T00:00:00+05:30`).getTime();
+      const startIso = new Date(startMs).toISOString();
+      const endIso = new Date(startMs + 24 * 60 * 60 * 1000).toISOString();
       items = await ctx.db
         .query("opd_queue")
         .withIndex("by_registered_at", (q) =>
-          q.gte("registeredAt", startIso).lte("registeredAt", endIso)
+          q.gte("registeredAt", startIso).lt("registeredAt", endIso)
         )
         .collect();
     } else if (args.status && args.status !== "ALL") {
@@ -394,6 +395,48 @@ export const cleanupDuplicatePlaceholders = mutation({
     }
 
     return deletedCount;
+  },
+});
+
+// Update only vitals so concurrent queue status or payment changes are preserved.
+export const updateVitals = mutation({
+  args: { queue_id: v.string(), vitals: v.any() },
+  handler: async (ctx, { queue_id, vitals }) => {
+    const item = await ctx.db.query("opd_queue").withIndex("by_queue_id", (q) => q.eq("queue_id", queue_id)).first();
+    if (!item) throw new Error("Queue entry not found");
+    await ctx.db.patch(item._id, { vitals, updated_at: Date.now() });
+  },
+});
+
+// Check-in and token assignment are one transaction, including repeated requests.
+export const checkInAppointment = mutation({
+  args: { appointmentId: v.id('appointments'), item: v.any() },
+  handler: async (ctx, { appointmentId, item }) => {
+    const appointment = await ctx.db.get(appointmentId);
+    if (!appointment || appointment.status === 'CANCELLED' || appointment.status === 'COMPLETED') throw new Error('This appointment cannot be checked in.');
+    const all = await ctx.db.query('opd_queue').collect();
+    const prior = all.find(q => q.appointmentId === String(appointmentId) && !q.queue_id.startsWith('appointment_'));
+    if (prior) return { queue_id: prior.queue_id, token: prior.token, already: true };
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const start = new Date(`${day}T00:00:00+05:30`).toISOString();
+    const end = new Date(new Date(start).getTime() + 86400000).toISOString();
+    const todays = all.filter(q => q.registeredAt >= start && q.registeredAt < end && !q.queue_id.startsWith('appointment_') && q.doctor === item.doctor);
+    const matching = todays.find(q => item.uhid && q.uhid === item.uhid);
+    if (matching) {
+      if (matching.appointmentId && matching.appointmentId !== String(appointmentId)) throw new Error(`Patient is already in this doctor's queue (Token #${matching.token}).`);
+      await ctx.db.patch(matching._id, { appointmentId: String(appointmentId), updated_at: Date.now() });
+      const placeholder = all.find(q => q.queue_id === `appointment_${appointmentId}`);
+      if (placeholder) await ctx.db.delete(placeholder._id);
+      await ctx.db.patch(appointmentId, { status: 'CONFIRMED', updated_at: Date.now() });
+      return { queue_id: matching.queue_id, token: matching.token, already: true };
+    }
+    const token = String(todays.reduce((max, q) => Math.max(max, parseInt(q.token, 10) || 0), 0) + 1).padStart(2, '0');
+    const { id, ...rest } = item;
+    await ctx.db.insert('opd_queue', { ...rest, queue_id: id, appointmentId: String(appointmentId), token, created_at: Date.now(), updated_at: Date.now() });
+    const placeholder = all.find(q => q.queue_id === `appointment_${appointmentId}`);
+    if (placeholder) await ctx.db.delete(placeholder._id);
+    await ctx.db.patch(appointmentId, { status: 'CONFIRMED', updated_at: Date.now() });
+    return { queue_id: id, token, already: false };
   },
 });
 

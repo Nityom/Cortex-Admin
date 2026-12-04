@@ -6,6 +6,8 @@ import { Patient } from '@/types/patient';
 import { PatientSearchIndex } from '@/lib/patientSearchIndex';
 import { searchPatients } from '@/services/patients';
 import { formatDate } from '@/lib/utils';
+import { useQuery } from 'convex/react';
+import { api } from '@/convex/_generated/api';
 
 interface PatientSearchInputProps {
   value: string;
@@ -86,6 +88,11 @@ export default function PatientSearchInput({
     };
   }, [debouncedQuery, useServerSearch, searchType]);
 
+  // Search the patient index after typing pauses, including patients not in the
+  // local list (e.g., PatientRegistrationForm inside PatientManagementModal).
+  const queryReady = !useServerSearch && isOpen && debouncedQuery.trim().length >= 2 && debouncedQuery === searchTerm;
+  const remotePatients = useQuery(api.patients.search, queryReady ? { searchTerm: debouncedQuery.trim(), limit: 20 } : 'skip');
+
   // Filter options using Hash + B+ Tree index or server results
   const filteredOptions = useMemo(() => {
     const query = debouncedQuery.trim().toLowerCase();
@@ -93,11 +100,24 @@ export default function PatientSearchInput({
       return [];
     }
 
-    const baseMatches = useServerSearch
-      ? serverResults
-      : localIndex
-      ? localIndex.search(query, { searchType, limit: 8 })
-      : [];
+    let baseMatches: Patient[] = [];
+    if (useServerSearch) {
+      baseMatches = serverResults;
+    } else {
+      const remote: Patient[] = (remotePatients || []).map((pt) => ({
+        ...pt,
+        id: String(pt._id),
+        age: Number(pt.age),
+        reference_number: (pt.reference_number || '').replace(/^CH/i, 'CRX'),
+      }));
+      const localMatches = localIndex ? localIndex.search(query, { searchType, limit: 8 }) : [];
+      const combined = new Map<string, Patient>();
+      for (const pt of [...remote, ...localMatches]) {
+        const key = pt.id || `${pt.reference_number || ''}:${pt.phone_number}:${pt.name}`;
+        if (!combined.has(key)) combined.set(key, pt);
+      }
+      baseMatches = [...combined.values()];
+    }
 
     return [...baseMatches]
       .sort((a, b) => {
@@ -115,7 +135,7 @@ export default function PatientSearchInput({
         return (a.name || '').localeCompare(b.name || '');
       })
       .slice(0, 8);
-  }, [debouncedQuery, localIndex, serverResults, useServerSearch, searchType]);
+  }, [debouncedQuery, localIndex, serverResults, useServerSearch, searchType, remotePatients]);
 
   useEffect(() => {
     setHighlightedIndex(-1);
@@ -161,6 +181,12 @@ export default function PatientSearchInput({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+      return;
+    }
     if (!isOpen || filteredOptions.length === 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         setIsOpen(true);
@@ -186,8 +212,6 @@ export default function PatientSearchInput({
       } else {
         setIsOpen(false);
       }
-    } else if (e.key === 'Escape') {
-      setIsOpen(false);
     }
   };
 
@@ -221,6 +245,10 @@ export default function PatientSearchInput({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           autoComplete="off"
+          role="combobox"
+          aria-expanded={isOpen && filteredOptions.length > 0}
+          aria-autocomplete="list"
+          aria-label={searchType === 'phone' ? 'Search patients by mobile number' : 'Search patients by name'}
           className={`w-full pl-9 pr-8 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition placeholder:text-slate-400 ${inputClassName}`}
         />
 
@@ -236,9 +264,10 @@ export default function PatientSearchInput({
         )}
       </div>
 
+      {isOpen && queryReady && remotePatients === undefined && <span role="status" className="absolute right-9 top-1/2 -translate-y-1/2 text-xs text-slate-500">Searching…</span>}
       {/* Autocomplete Dropdown */}
       {isOpen && filteredOptions.length > 0 && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-64 overflow-y-auto divide-y divide-slate-100 z-50">
+        <div role="listbox" className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-64 overflow-y-auto divide-y divide-slate-100 z-50">
           <div className="px-3 py-1.5 bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
             <span>Existing Patients ({filteredOptions.length})</span>
             <span className="text-[10px] text-emerald-600 lowercase font-normal">Click to auto-fill</span>
@@ -251,6 +280,8 @@ export default function PatientSearchInput({
             return (
               <div
                 key={pt.id || `${pt.phone_number}-${idx}`}
+                role="option"
+                aria-selected={isSelected}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   handleSelect(pt);

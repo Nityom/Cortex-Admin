@@ -164,10 +164,8 @@ export async function syncPrescriptionBill(params: SyncPrescriptionBillParams): 
       ...treatmentDoneItems,
     ];
 
-    let existingBill = null;
-    try {
-      existingBill = await getBillByPrescriptionId(prescriptionId);
-    } catch {}
+    // A failed lookup must not be mistaken for an absent bill.
+    const existingBill = await getBillByPrescriptionId(prescriptionId);
 
     if (existingBill && existingBill.id) {
       await updateBill(existingBill.id, {
@@ -190,6 +188,7 @@ export async function syncPrescriptionBill(params: SyncPrescriptionBillParams): 
     }
   } catch (err) {
     console.error('Failed to auto-create or update bill:', err);
+    throw new Error('Prescription saved, but its bill could not be saved. Please retry before collecting payment.');
   }
 }
 
@@ -200,7 +199,7 @@ export function updateLocalOpdQueue(
   referenceNumber?: string,
   phoneNumber?: string
 ): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !opdVisitId) return;
   try {
     const raw = localStorage.getItem('cortex_opd_queue_v1');
     if (!raw) return;
@@ -208,10 +207,7 @@ export function updateLocalOpdQueue(
     let matched = false;
     let matchedId = '';
     const updated = q.map((item: any) => {
-      const isMatch =
-        (opdVisitId && item.id === opdVisitId) ||
-        (referenceNumber && item.uhid === referenceNumber) ||
-        (phoneNumber && item.phone === phoneNumber);
+      const isMatch = item.id === opdVisitId && (!referenceNumber || item.uhid === referenceNumber);
       if (isMatch) {
         matched = true;
         matchedId = item.id;

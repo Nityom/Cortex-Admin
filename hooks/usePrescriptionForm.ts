@@ -56,7 +56,7 @@ import {
   PrescriptionSectionKey,
 } from '@/components/prescription/PrescriptionSectionsContainer';
 import { PrescriptionEmailModalData } from '@/components/prescription/PrescriptionEmailModal';
-import { updateBill } from '@/services/bills';
+import { updateBill, getBillByPrescriptionId } from '@/services/bills';
 import { paymentTransactionService } from '@/services/payment-transactions';
 import { calculateMedicineQuantity } from '@/lib/medicineQuantity';
 import { getDoctorProfile, resolveDoctorFeeConfig } from '@/config/hospital';
@@ -129,10 +129,16 @@ export function usePrescriptionForm() {
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const existing = new Set(parsed);
-            const complete = [...parsed];
-            for (const k of DEFAULT_RX_SECTION_ORDER) {
-              if (!existing.has(k)) complete.push(k);
+            // Keep the user's order for sections that still exist, dropping old
+            // or duplicate keys that otherwise render as empty draggable cards.
+            const valid = new Set<string>(DEFAULT_RX_SECTION_ORDER);
+            const complete = Array.from(new Set<PrescriptionSectionKey>(
+              parsed.filter((key): key is PrescriptionSectionKey =>
+                typeof key === 'string' && valid.has(key)
+              )
+            ));
+            for (const key of DEFAULT_RX_SECTION_ORDER) {
+              if (!complete.includes(key)) complete.push(key);
             }
             return complete;
           }
@@ -603,6 +609,28 @@ export function usePrescriptionForm() {
   // Procedure Done State
   const [dentalProcedures, setDentalProcedures] = useState<{ id: number; name: string; price: number }[]>([]);
   const [treatmentItems, setTreatmentItems] = useState<TreatmentItem[]>([]);
+  const [procedureLoadError, setProcedureLoadError] = useState('');
+  const [loadingProcedureData, setLoadingProcedureData] = useState(false);
+  const restoreProcedureData = useCallback(async (rx: any) => {
+    setLoadingProcedureData(true);
+    setProcedureLoadError('');
+    try {
+      const raw = typeof rx.treatment_done === 'string' ? JSON.parse(rx.treatment_done) : rx.treatment_done;
+      if (raw != null && !Array.isArray(raw)) throw new Error('Invalid saved procedure data');
+      const items: TreatmentItem[] = (raw || []).map((item: any, index: number) => ({ id: Number(item.id) || index + 1, description: String(item.description || item.name || ''), quantity: Number(item.quantity ?? 1), unitPrice: Number(item.unit_price ?? item.unitPrice ?? 0), total: Number(item.total ?? (Number(item.quantity ?? 1) * Number(item.unit_price ?? item.unitPrice ?? 0))), date: item.date }));
+      const bill = await getBillByPrescriptionId(String(rx.id || rx._id));
+      const billItems = typeof bill?.items === 'string' ? JSON.parse(bill.items) : bill?.items;
+      const fee = Array.isArray(billItems) ? billItems.find((line: any) => line.item_type === 'consultation' || /consultation/i.test(line.description || '')) : undefined;
+      setTreatmentItems(items);
+      setCurrentBill(bill);
+      setApplyConsultationCharge(Boolean(fee));
+      setConsultationCharge(fee ? Number(fee.unit_price ?? fee.total ?? 0) : 0);
+      setTreatmentDiscount(bill?.discount_amount || 0);
+    } catch (error) {
+      console.error('Could not load saved procedure and billing data:', error);
+      setProcedureLoadError('Could not load the saved procedures and bill. Reload the prescription before saving so its charges are not overwritten.');
+    } finally { setLoadingProcedureData(false); }
+  }, []);
 
   // Medicines State
   const [medicines, setMedicines] = useState<MedicineEntry[]>([]);
@@ -654,10 +682,13 @@ export function usePrescriptionForm() {
 
   // Toast State
   const [templateToastMessage, setTemplateToastMessage] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const showTemplateToast = (msg: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
     setTemplateToastMessage(msg);
-    setTimeout(() => setTemplateToastMessage(null), 3000);
+    toastTimer.current = setTimeout(() => setTemplateToastMessage(null), 4500);
   };
 
   // Prescription Drafts State
@@ -1161,6 +1192,9 @@ export function usePrescriptionForm() {
       // Never overwrite the previous prescription document in the database.
       setIsEditMode(false);
       setPrescriptionId(null);
+      setTreatmentItems([]);
+      setTreatmentDiscount(0);
+      setProcedureLoadError('');
 
       // ALWAYS guarantee date remains TODAY'S VISIT DATE
       setFormData((prev) => ({
@@ -1287,6 +1321,8 @@ export function usePrescriptionForm() {
       setPreviousPrescription(targetVisit);
       setIsEditMode(true);
       setPrescriptionId(rxId);
+      setOpdVisitId(targetVisit.opd_visit_id || null);
+      void restoreProcedureData(targetVisit);
 
       const rxDate = targetVisit.prescription_date || todayDate;
       setFormData((prev) => ({
@@ -1358,10 +1394,10 @@ export function usePrescriptionForm() {
 
       setShowPastDashboard(false);
       setIsNewPatient(false);
-      setRepeatPatient(true);
+      setActiveTab('Repeat Patient');
       showTemplateToast(`Editing prescription (${rxDate}). Save will update this record.`);
     },
-    [pastVisitsList, selectedPastVisit, todayDate]
+    [pastVisitsList, selectedPastVisit, todayDate, restoreProcedureData]
   );
 
   // Quick Print of a past consultation
@@ -1598,7 +1634,7 @@ export function usePrescriptionForm() {
           tmpl.tests_requested.map((t, i) => ({
             id: `tst_${Date.now()}_${i}`,
             name: t.name,
-            by_when: t.by_when && t.by_when !== 'Next Visit' ? t.by_when : '',
+            by_when: t.by_when || '',
           }))
         );
       }
@@ -1642,7 +1678,7 @@ export function usePrescriptionForm() {
       investigations: investigationText,
       tests_requested: testsRequested.map((t) => ({
         name: t.name,
-        by_when: t.by_when && t.by_when !== 'Next Visit' ? t.by_when : '',
+        by_when: t.by_when || '',
       })),
       general_examinations: generalExam,
       past_medications: pastMedication,
@@ -1758,6 +1794,7 @@ export function usePrescriptionForm() {
     options: { skipOperationalSideEffects?: boolean; skipWhatsApp?: boolean } = {}
   ): Promise<any> => {
     try {
+      if (loadingProcedureData || procedureLoadError) throw new Error(procedureLoadError || 'Wait for saved procedures and billing to load before saving.');
       setSaving(true);
 
       const patientEmail = formData.email?.trim() || undefined;
@@ -1815,7 +1852,7 @@ export function usePrescriptionForm() {
       const allAdvice = [formData.advice, procedureAdvice].filter(Boolean).join('\n');
       const allInvestigations = [
         investigationText || formData.investigation,
-        ...testsRequested.map((t) => `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`),
+        ...testsRequested.map((t) => `${t.name}${t.by_when ? ` (By: ${t.by_when})` : ''}`),
         newTestName.trim(),
       ].filter(Boolean).join(', ');
       const allFindings = [findingsText, generalExam, systemicExam].filter(Boolean).join('\n');
@@ -1865,27 +1902,27 @@ export function usePrescriptionForm() {
         },
       };
 
+      const billing = { patient_id: String(patient.id), consultation_fee: applyConsultationCharge ? Number(consultationCharge) || 0 : 0, discount: Number(treatmentDiscount) || 0 };
       let savedPrescription;
       if (isEditMode && prescriptionId && prescriptionId !== 'undefined' && prescriptionId !== 'null') {
-        savedPrescription = await updatePrescription(prescriptionId, prescriptionData);
+        savedPrescription = await updatePrescription(prescriptionId, prescriptionData, billing);
       } else {
-        savedPrescription = await addPrescription(prescriptionData);
+        savedPrescription = await addPrescription(prescriptionData, billing);
         if (savedPrescription?.id) {
           setPrescriptionId(savedPrescription.id);
           setIsEditMode(true);
         }
       }
 
-      // Automatically send prescription link to patient on WhatsApp only on explicit save/update
-      if (!options.skipWhatsApp && savedPrescription?.id && formData.phoneNumber) {
-        sendPrescriptionOnWhatsApp({
-          phoneNumber: formData.phoneNumber,
-          patientName: formData.patientName,
-          prescriptionId: savedPrescription.id,
-          doctorName: selectedDoctorName || 'Dr. Vipeen Raut',
-          date: formData.date,
-          diagnosis: allDiagnoses,
-        }).catch((err) => console.warn('Could not send prescription WhatsApp link:', err));
+      // Sharing requires an explicit action from the user.
+
+      if (!options.skipOperationalSideEffects) {
+        // Re-saving a prescription must not deduct the same stock a second time.
+        if (!isEditMode) {
+          await autoRecordMedicineStock(medicinesWithQuantity, medicineOptions);
+          await deductPrescriptionConsumables(formData.patientName, false);
+          await deductPrescriptionTreatments(treatmentItems, formData.patientName, savedPrescription?.id || '', formData.date);
+        }
       }
 
       // Update OPD status if visit was linked (both in Convex DB and local cache)
@@ -1898,23 +1935,6 @@ export function usePrescriptionForm() {
       }
 
       updateLocalOpdQueue(opdVisitId || undefined, patient.reference_number, formData.phoneNumber);
-
-      if (!options.skipOperationalSideEffects) {
-        // Secondary tasks (Stock deduction & Billing)
-        await autoRecordMedicineStock(medicinesWithQuantity, medicineOptions);
-        await deductPrescriptionConsumables(formData.patientName, isEditMode);
-        await deductPrescriptionTreatments(treatmentItems, formData.patientName, savedPrescription?.id || '', formData.date);
-        await syncPrescriptionBill({
-          prescriptionId: savedPrescription?.id || '',
-          patientId: patient.id,
-          referenceNumber: patient.reference_number,
-          isNewPatient,
-          applyConsultationCharge,
-          consultationCharge,
-          treatmentItems,
-          treatmentDiscount,
-        });
-      }
 
       try {
         localStorage.setItem(
@@ -1944,10 +1964,11 @@ export function usePrescriptionForm() {
         setAllDrafts(getAllPrescriptionDraftsIndex());
       } catch {}
 
+      showTemplateToast(isEditMode ? 'Prescription updated successfully.' : 'Prescription saved successfully.');
       return savedPrescription;
     } catch (err: any) {
       console.error('Failed to save prescription:', err);
-      alert('Failed to save prescription: ' + (err.message || String(err)));
+      showTemplateToast('Failed to save prescription: ' + (err.message || String(err)));
       return null;
     } finally {
       setSaving(false);
@@ -1958,7 +1979,7 @@ export function usePrescriptionForm() {
     if (!opdVisitId || !nextReadyPatient || movingToNextPatient) return;
     setMovingToNextPatient(true);
     try {
-      const savedPrescription = await savePrescriptionToDatabase({ skipOperationalSideEffects: true, skipWhatsApp: true });
+      const savedPrescription = await savePrescriptionToDatabase({ skipWhatsApp: true });
       if (!savedPrescription) return;
 
       const queue = JSON.parse(localStorage.getItem('cortex_opd_queue_v1') || '[]');
@@ -2015,7 +2036,7 @@ export function usePrescriptionForm() {
     const allAdvice = [formData.advice, procedureAdvice].filter(Boolean).join('\n');
     const allInvestigations = [
       investigationText || formData.investigation,
-      ...testsRequested.map((t) => `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`),
+      ...testsRequested.map((t) => `${t.name}${t.by_when ? ` (By: ${t.by_when})` : ''}`),
       newTestName.trim(),
     ].filter(Boolean).join(', ');
 
@@ -2085,7 +2106,7 @@ export function usePrescriptionForm() {
         ? targetVisit.complaints.map((c: any) => typeof c === 'string' ? c : c.complaint).filter(Boolean).join(', ')
         : (targetVisit.chief_complaints || targetVisit.cc || '');
       const testsStr = Array.isArray(targetVisit.tests_requested)
-        ? targetVisit.tests_requested.map((t: any) => typeof t === 'string' ? t : `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`).join(', ')
+        ? targetVisit.tests_requested.map((t: any) => typeof t === 'string' ? t : `${t.name}${t.by_when ? ` (By: ${t.by_when})` : ''}`).join(', ')
         : (targetVisit.investigation || '');
       const adviceStr = [targetVisit.advice, targetVisit.procedure_advice].filter(Boolean).join('\n');
 
@@ -2142,7 +2163,6 @@ export function usePrescriptionForm() {
     try {
       const saved = await savePrescriptionToDatabase();
       if (saved) {
-        showTemplateToast('Prescription saved successfully!');
         setIsPrintModalOpen(true);
       }
     } finally {
@@ -2183,7 +2203,7 @@ export function usePrescriptionForm() {
     const allAdvice = [formData.advice, procedureAdvice].filter(Boolean).join('\n');
     const allInvestigations = [
       investigationText || formData.investigation,
-      ...testsRequested.map((t) => `${t.name}${t.by_when && t.by_when !== 'Next Visit' ? ` (By: ${t.by_when})` : ''}`),
+      ...testsRequested.map((t) => `${t.name}${t.by_when ? ` (By: ${t.by_when})` : ''}`),
       newTestName.trim(),
     ].filter(Boolean).join(', ');
     const allFindings = [findingsText, generalExam, systemicExam].filter(Boolean).join('\n');
@@ -2240,9 +2260,13 @@ export function usePrescriptionForm() {
     if (formData.patientName) {
       try {
         const saved = await savePrescriptionToDatabase({ skipWhatsApp: true });
-        if (saved?.id) currentId = saved.id;
+        if (!saved?.id) { printWindow?.close(); return; }
+        currentId = saved.id;
       } catch (saveErr) {
-        console.warn('Could not auto-save before print, using local snapshot:', saveErr);
+        printWindow?.close();
+        console.error('Could not save prescription before printing:', saveErr);
+        alert('The prescription could not be saved. Please retry before printing.');
+        return;
       }
     }
 
@@ -2268,39 +2292,24 @@ export function usePrescriptionForm() {
   const handlePrintBill = async () => {
     if (!currentBill) return;
 
-    // Save payment details to the bill if payment amount was entered
+    if (paymentDetails.discountPercent > 0) {
+      alert('Apply discounts in the patient billing panel before collecting payment.');
+      return;
+    }
     if (currentBill.id && paymentDetails.amountPaid > 0) {
       try {
-        const origTotal = Number(currentBill.total_amount) || 0;
-        const discAmt = Math.round((origTotal * (paymentDetails.discountPercent || 0)) / 100);
-        const payable = Math.max(0, origTotal - discAmt);
-        const paid = Math.min(payable, Number(paymentDetails.amountPaid) || 0);
-        const balance = Math.max(0, payable - paid);
-        const status = paid >= payable ? 'PAID' : paid > 0 ? 'PARTIAL' : 'PENDING';
-
-        await updateBill(currentBill.id, {
-          paid_amount: paid,
-          balance_amount: balance,
-          payment_status: status,
-          discount_percent: paymentDetails.discountPercent,
-          discount_amount: discAmt,
+        await paymentTransactionService.create({
+          bill_id: currentBill.id,
+          patient_id: currentBill.patient_id || '',
+          amount: Number(paymentDetails.amountPaid),
+          payment_method: paymentDetails.paymentMethod || 'Cash',
+          payment_date: new Date().toISOString(),
+          notes: 'Prescription payment',
         });
-
-        // Record payment transaction
-        try {
-          await paymentTransactionService.create({
-            bill_id: currentBill.id,
-            patient_id: currentBill.patient_id || 'PATIENT',
-            amount: paid,
-            payment_method: paymentDetails.paymentMethod || 'Cash',
-            payment_date: new Date().toISOString().split('T')[0],
-            notes: `Prescription payment collected: ${paymentDetails.paymentMethod || 'Cash'}`,
-          });
-        } catch (e) {
-          console.warn('Payment transaction log warning:', e);
-        }
-      } catch (err) {
-        console.error('Failed to update bill payment status:', err);
+      } catch (err: any) {
+        console.error('Failed to record bill payment:', err);
+        alert(`Payment was not recorded: ${err?.message || 'Please try again.'}`);
+        return;
       }
     }
 
@@ -2371,7 +2380,8 @@ export function usePrescriptionForm() {
               return d;
             };
             const isCreatedToday = normDate(existing.prescription_date) === normDate(todayDate);
-            if (isCreatedToday) {
+            const isEditingVisit = isCreatedToday || Boolean(qOpdId && existing.opd_visit_id === qOpdId);
+            if (isEditingVisit) {
               setIsEditMode(true);
               setPrescriptionId(qId);
               setShowPastDashboard(false);
@@ -2380,6 +2390,10 @@ export function usePrescriptionForm() {
               setPrescriptionId(null);
             }
 
+            if (isEditingVisit) {
+              setOpdVisitId(existing.opd_visit_id || qOpdId || null);
+              await restoreProcedureData(existing);
+            }
             if (existing.doctor_name) setSelectedDoctorName(existing.doctor_name);
             let patientEmail = (existing as any).email || '';
             if (!patientEmail && existing.phone_number) {
@@ -2399,13 +2413,13 @@ export function usePrescriptionForm() {
               age: existing.age ? String(existing.age) : '',
               sex: existing.sex || 'Male',
               phoneNumber: existing.phone_number || '',
-              date: isCreatedToday ? (existing.prescription_date || todayDate) : todayDate,
+              date: isEditingVisit ? (existing.prescription_date || todayDate) : todayDate,
               cc: existing.chief_complaint || '',
               mh: existing.medical_history || '',
               investigation: existing.investigation || '',
               de: existing.diagnosis || '',
               advice: existing.advice || '',
-              followupDate: isCreatedToday ? (existing.followup_date || '') : '',
+              followupDate: isEditingVisit ? (existing.followup_date || '') : '',
               reference_number: existing.reference_number,
             });
             const existingFindings = (existing as any).findings || existing.oral_exam_notes;
@@ -2418,7 +2432,7 @@ export function usePrescriptionForm() {
             if (existing.medicines) {
               let parsedMeds = typeof existing.medicines === 'string' ? JSON.parse(existing.medicines) : existing.medicines;
               if (Array.isArray(parsedMeds)) {
-                if (!isCreatedToday) {
+                if (!isEditingVisit) {
                   parsedMeds = parsedMeds.map((m: any) => ({ ...m, start_from: todayDate }));
                 }
                 setMedicines(parsedMeds);
@@ -2692,6 +2706,8 @@ export function usePrescriptionForm() {
     dentalProcedures,
     treatmentItems,
     setTreatmentItems,
+    loadingProcedureData,
+    procedureLoadError,
     saveProcedureToCatalog,
 
     // Medicines
