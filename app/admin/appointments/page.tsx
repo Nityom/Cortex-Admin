@@ -802,6 +802,7 @@ export default function AppointmentsPage() {
                         <p className="font-semibold text-gray-900 text-sm truncate">
                           {appt.name}
                           {appt.age ? <span className="text-xs text-gray-500 font-normal ml-1">({appt.age} Y)</span> : ''}
+                          {appt.walk_in && <span className="ml-2 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">Walk-in</span>}
                         </p>
                         <div className="flex items-center gap-2 mt-0.5">
                           <span className="text-xs text-gray-500 flex items-center gap-1">
@@ -881,6 +882,7 @@ export default function AppointmentsPage() {
                         <p className="font-semibold text-gray-900 text-sm leading-tight truncate">
                           {appt.name}
                           {appt.age ? <span className="text-xs text-gray-500 font-normal ml-1">({appt.age} Y)</span> : ''}
+                          {appt.walk_in && <span className="ml-2 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">Walk-in</span>}
                         </p>
                         <a href={`tel:${appt.phone}`} className="text-xs text-gray-500 hover:text-emerald-600 transition flex items-center gap-1 mt-0.5">
                           <Phone className="w-3 h-3" />{appt.phone}

@@ -1049,6 +1049,7 @@ export default function OPDManagementPage() {
       const nextToken = existingTokens.length > 0 ? Math.max(...existingTokens) + 1 : 1;
       const tokenNumber = String(nextToken).padStart(2, "0");
 
+      const registeredAt = new Date();
       const newItem: OPDQueueItem = {
         id: `opd_${Date.now()}`,
         token: tokenNumber,
@@ -1078,12 +1079,18 @@ export default function OPDManagementPage() {
         },
         consultationFee: 0,
         paymentMode: "Free / Exempt",
-        registeredAt: new Date().toISOString(),
-        time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
+        registeredAt: registeredAt.toISOString(),
+        time: registeredAt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
       };
 
       const updatedQueue = [newItem, ...queue];
-      await upsertOpdQueueMutation(newItem);
+      await upsertOpdQueueMutation({
+        ...newItem,
+        walkInAppointment: {
+          date: today,
+          time: registeredAt.toTimeString().slice(0, 5),
+        },
+      });
       saveQueue(updatedQueue);
 
       // Notification banner and switch directly to queue without popup/slip prompt
@@ -2162,6 +2169,11 @@ export default function OPDManagementPage() {
                           {inQueue && (
                             <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
                               ✓ In Queue (Token #{inQueue.token}) · {inQueue.status}
+                            </span>
+                          )}
+                          {appt.walk_in && (
+                            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                              Walk-in
                             </span>
                           )}
                         </div>

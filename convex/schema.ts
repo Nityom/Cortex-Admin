@@ -238,6 +238,7 @@ export default defineSchema({
     reminder_note: v.optional(v.string()),
     reminder_minutes_before: v.optional(v.number()),
     is_offline: v.optional(v.boolean()),
+    walk_in: v.optional(v.boolean()),
     created_at: v.optional(v.number()),
     updated_at: v.optional(v.number()),
   })

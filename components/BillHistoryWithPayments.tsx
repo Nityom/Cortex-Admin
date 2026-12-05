@@ -6,7 +6,7 @@ import { Button } from "./ui/button";
 import { formatDate } from "@/lib/utils";
 import PaymentHistory from "./PaymentHistory";
 import AddPaymentDialog from "./AddPaymentDialog";
-import { ChevronDown, ChevronUp, Printer, PlusCircle, CheckCircle2, AlertCircle, Clock, FileText } from "lucide-react";
+import { ChevronDown, ChevronUp, Printer, PlusCircle, CheckCircle2, AlertCircle, Clock } from "lucide-react";
 import { Bill } from "@/services/bills";
 
 interface BillHistoryWithPaymentsProps {
@@ -25,7 +25,6 @@ export function BillHistoryWithPayments({
   const [expandedBillId, setExpandedBillId] = useState<string | null>(null);
   const [showAddPayment, setShowAddPayment] = useState(false);
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
-  const [selectedBillIds, setSelectedBillIds] = useState<Set<string>>(new Set());
 
   if (!bills || bills.length === 0) {
     return (
@@ -40,43 +39,6 @@ export function BillHistoryWithPayments({
   const overallPaid = bills.reduce((s, b) => s + (b.paid_amount || 0), 0);
   const overallBalance = bills.reduce((s, b) => s + (Number(b.balance_amount) || 0), 0);
   const overallPercent = overallTotal > 0 ? Math.min(100, Math.round((overallPaid / overallTotal) * 100)) : 100;
-
-  const toggleSelect = (id: string) => {
-    setSelectedBillIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const selectAll = () => {
-    const ids = bills.map((b) => b.id).filter(Boolean) as string[];
-    setSelectedBillIds(new Set(ids));
-  };
-
-  const clearSelection = () => setSelectedBillIds(new Set());
-
-  const handlePrintSelected = () => {
-    const ids = Array.from(selectedBillIds);
-    if (ids.length === 0) return;
-    const params = new URLSearchParams({
-      billIds: ids.join(','),
-      signature: defaultSignature,
-      doctorName: defaultDoctorName,
-    });
-    window.open(`/print-bill/statement?${params.toString()}`, '_blank');
-  };
-
-  const handlePrintAll = () => {
-    const ids = bills.map((b) => b.id).filter(Boolean) as string[];
-    const params = new URLSearchParams({
-      billIds: ids.join(','),
-      signature: defaultSignature,
-      doctorName: defaultDoctorName,
-    });
-    window.open(`/print-bill/statement?${params.toString()}`, '_blank');
-  };
 
   const toggleBillExpansion = (billId: string) => {
     setExpandedBillId(expandedBillId === billId ? null : billId);
@@ -104,46 +66,6 @@ export function BillHistoryWithPayments({
             <p className="text-xs text-slate-500 font-medium mt-0.5">
               Cumulative summary across all active patient dues and treatment plans
             </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={selectAll}
-              className="text-xs font-semibold rounded-xl border-slate-200 hover:bg-slate-50"
-            >
-              Select All
-            </Button>
-            {selectedBillIds.size > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={clearSelection}
-                className="text-xs font-semibold rounded-xl border-slate-200 hover:bg-slate-50"
-              >
-                Clear ({selectedBillIds.size})
-              </Button>
-            )}
-            {selectedBillIds.size > 0 ? (
-              <Button
-                size="sm"
-                onClick={handlePrintSelected}
-                className="flex items-center gap-1.5 text-xs font-bold rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white shadow-2xs"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                Print Selected ({selectedBillIds.size})
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handlePrintAll}
-                className="flex items-center gap-1.5 text-xs font-bold rounded-xl border-emerald-200 text-emerald-800 hover:bg-emerald-50"
-              >
-                <Printer className="h-3.5 w-3.5 text-emerald-700" />
-                Print All Statements
-              </Button>
-            )}
           </div>
         </div>
 
@@ -173,6 +95,7 @@ export function BillHistoryWithPayments({
       <div className="space-y-4">
         {bills.map((bill) => {
           if (!bill.id) return null;
+          const billId = bill.id;
 
           const isExpanded = expandedBillId === bill.id;
           const totalAmt = bill.total_amount || 0;
@@ -184,22 +107,12 @@ export function BillHistoryWithPayments({
           return (
             <div key={bill.id} className="space-y-2">
               <div
-                className={`bg-white rounded-2xl border transition-all duration-200 shadow-xs overflow-hidden ${
-                  selectedBillIds.has(bill.id)
-                    ? 'border-emerald-500 ring-2 ring-emerald-500/20 shadow-md'
-                    : 'border-slate-200 hover:border-slate-300'
-                }`}
+                className="bg-white rounded-2xl border border-slate-200 hover:border-slate-300 transition-all duration-200 shadow-xs overflow-hidden"
               >
                 <div className="p-4 sm:p-5">
-                  {/* Top Bar: Selection + Bill Number + Patient Name + Status */}
+                  {/* Top Bar: Bill Number + Patient Name + Status */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
-                      <input
-                        type="checkbox"
-                        checked={selectedBillIds.has(bill.id)}
-                        onChange={() => bill.id && toggleSelect(bill.id)}
-                        className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-500 cursor-pointer shrink-0"
-                      />
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-extrabold text-sm text-slate-900">
@@ -284,6 +197,21 @@ export function BillHistoryWithPayments({
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          window.open(
+                            `/print-bill?billId=${encodeURIComponent(billId)}&signature=${encodeURIComponent(defaultSignature)}&doctorName=${encodeURIComponent(defaultDoctorName)}`,
+                            '_blank'
+                          )
+                        }
+                        className="h-8 text-xs font-semibold rounded-xl border-slate-200 hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                        title="Print this bill"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-slate-500" />
+                        Print Bill
+                      </Button>
                       <Button
                         size="sm"
                         variant="outline"

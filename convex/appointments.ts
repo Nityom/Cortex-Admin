@@ -1,31 +1,6 @@
 import { v } from "convex/values";
-import { mutation, query, MutationCtx } from "./_generated/server";
-
-async function adjustDailyAppointmentCount(
-  ctx: MutationCtx,
-  dateStr: string | undefined,
-  delta: number,
-) {
-  if (!dateStr || delta === 0) return;
-  const existing = await ctx.db
-    .query("appointment_daily_counts")
-    .withIndex("by_date", (q) => q.eq("date", dateStr))
-    .first();
-
-  const now = Date.now();
-  if (existing) {
-    await ctx.db.patch(existing._id, {
-      count: Math.max(0, existing.count + delta),
-      updated_at: now,
-    });
-  } else if (delta > 0) {
-    await ctx.db.insert("appointment_daily_counts", {
-      date: dateStr,
-      count: delta,
-      updated_at: now,
-    });
-  }
-}
+import { mutation, query } from "./_generated/server";
+import { adjustDailyAppointmentCount } from "./appointmentCounts";
 
 /** One-time migration – run via: npx convex run appointments:migrateFields */
 export const migrateFields = mutation({
@@ -76,6 +51,7 @@ export const getBookedSlots = query({
     return appointments
       .filter((a) => typeof a.time === "string")
       .filter((a) => a.status !== "CANCELLED")
+      .filter((a) => !a.walk_in)
       .filter(a => !args.doctor_name || a.doctor_name === args.doctor_name)
       .map(a => a.time);
   },
@@ -107,7 +83,7 @@ export const create = mutation({
       )
       .collect();
     
-    const activeExisting = existing.filter((a) => a.status !== "CANCELLED");
+    const activeExisting = existing.filter((a) => a.status !== "CANCELLED" && !a.walk_in);
     if (activeExisting.length > 0) {
       throw new Error("This slot is already booked for this doctor.");
     }
@@ -261,7 +237,7 @@ export const update = mutation({
         )
         .collect();
         
-      if (newStatus !== "CANCELLED" && existing.some(a => a._id !== id && a.status !== "CANCELLED")) {
+      if (newStatus !== "CANCELLED" && existing.some(a => a._id !== id && a.status !== "CANCELLED" && !a.walk_in)) {
         throw new Error("This slot is already booked for this doctor.");
       }
     }

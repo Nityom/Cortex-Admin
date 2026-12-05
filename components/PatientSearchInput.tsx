@@ -159,6 +159,8 @@ export default function PatientSearchInput({
     let val = e.target.value;
     if (searchType === 'phone') {
       val = val.replace(/\D/g, '').slice(0, 10);
+    } else {
+      val = val.replace(/(^|\s)\S/g, (character) => character.toUpperCase());
     }
     setSearchTerm(val);
     onChange(val);

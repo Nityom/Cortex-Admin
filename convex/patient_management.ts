@@ -211,7 +211,7 @@ export const settleBills = mutation({
       const due = round(Math.max(0, bill.total_amount - bill.paid_amount));
       const amount = Math.min(remaining, due);
       if (!amount) continue;
-      await requireBillEncounter(ctx, bill);
+      if (bill.reference_number !== a.reference) throw new Error('A previous balance does not belong to this patient.');
       const txns = await ctx.db.query('payment_transactions').withIndex('by_bill', q => q.eq('bill_id', String(bill._id))).collect();
       const paid = round(bill.paid_amount + amount);
       await ctx.db.patch(bill._id, { paid_amount: paid, balance_amount: round(Math.max(0, bill.total_amount - paid)), payment_status: paid >= bill.total_amount ? 'PAID' : 'PARTIAL' });

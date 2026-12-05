@@ -1,5 +1,6 @@
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { adjustDailyAppointmentCount } from "./appointmentCounts";
 
 export const list = query({
   args: {
@@ -73,6 +74,10 @@ export const upsert = mutation({
     paymentStatus: v.optional(v.string()),
     registeredAt: v.string(),
     time: v.string(),
+    walkInAppointment: v.optional(v.object({
+      date: v.string(),
+      time: v.string(),
+    })),
   },
   handler: async (ctx, args) => {
     const existing = await ctx.db
@@ -81,12 +86,53 @@ export const upsert = mutation({
       .first();
 
     const now = Date.now();
+    let appointmentId = args.appointmentId;
+    if (!existing && args.walkInAppointment) {
+      const { date, time } = args.walkInAppointment;
+      const cleanPhone = args.phone.replace(/\D/g, "").slice(-10);
+      const cleanName = args.name.trim().toLowerCase();
+      const sameDayAppointments = await ctx.db
+        .query("appointments")
+        .withIndex("by_date", (q) => q.eq("date", date))
+        .collect();
+      const existingAppointment = sameDayAppointments.find((appointment) =>
+        appointment.status !== "CANCELLED" &&
+        appointment.status !== "COMPLETED" &&
+        appointment.doctor_name === args.doctor &&
+        (appointment.phone || "").replace(/\D/g, "").slice(-10) === cleanPhone &&
+        (appointment.name || "").trim().toLowerCase() === cleanName
+      );
+
+      if (existingAppointment) {
+        appointmentId = String(existingAppointment._id);
+      } else {
+        const newAppointmentId = await ctx.db.insert("appointments", {
+          name: args.name,
+          phone: args.phone,
+          age: args.age,
+          address: args.address,
+          date,
+          time,
+          doctor_name: args.doctor,
+          status: "CONFIRMED",
+          is_offline: true,
+          walk_in: true,
+          created_at: now,
+          updated_at: now,
+        });
+        appointmentId = String(newAppointmentId);
+        await adjustDailyAppointmentCount(ctx, date, 1);
+      }
+    } else if (existing) {
+      appointmentId = appointmentId ?? existing.appointmentId;
+    }
+
     const payload = {
       queue_id: args.id,
       token: args.token,
       uhid: args.uhid,
       patientId: args.patientId,
-      appointmentId: args.appointmentId,
+      appointmentId,
       name: args.name,
       age: args.age,
       ageUnit: args.ageUnit,
@@ -132,10 +178,10 @@ export const upsert = mutation({
     // so no patient is duplicated in the database or queue.
     if (args.id.startsWith("opd_")) {
       // 1. Direct O(1) indexed lookup if appointmentId is explicitly provided
-      if (args.appointmentId) {
+      if (appointmentId) {
         const placeholder = await ctx.db
           .query("opd_queue")
-          .withIndex("by_queue_id", (q) => q.eq("queue_id", `appointment_${args.appointmentId}`))
+          .withIndex("by_queue_id", (q) => q.eq("queue_id", `appointment_${appointmentId}`))
           .first();
         if (placeholder) {
           await ctx.db.delete(placeholder._id);

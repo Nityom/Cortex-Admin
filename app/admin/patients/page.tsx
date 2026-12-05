@@ -1279,7 +1279,7 @@ const ViewPatients = () => {
                                   return total + (pending > 0 ? pending : 0);
                                 }, 0).toFixed(2)}</span>
                               </div>
-                              {/* Print All Bills button */}
+                              {/* Print latest bill */}
                               {(() => {
                                 const allIds = Array.from(
                                   new Set(
@@ -1293,19 +1293,14 @@ const ViewPatients = () => {
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const params = new URLSearchParams({
-                                          billIds: allIds.join(','),
-                                          signature: 'sign.png',
-                                          doctorName: 'Dr. Vipeen Raut',
-                                        });
-                                        window.open(`/print-bill/statement?${params.toString()}`, '_blank');
+                                        window.open(`/print-bill?billId=${encodeURIComponent(allIds[0])}`, '_blank');
                                       }}
                                       className="w-full inline-flex justify-center items-center gap-2 rounded-md px-4 py-2 bg-emerald-600 text-sm font-medium text-white hover:bg-emerald-700"
                                     >
                                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
                                       </svg>
-                                      Print All Bills ({allIds.length})
+                                      Print Latest Bill
                                     </button>
                                   </div>
                                 ) : null;
@@ -1383,16 +1378,11 @@ const ViewPatients = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            const params = new URLSearchParams({
-                              billIds: allBillIds.join(','),
-                              signature: 'sign.png',
-                              doctorName: 'Dr. Vipeen Raut',
-                            });
-                            window.open(`/print-bill/statement?${params.toString()}`, '_blank');
+                            window.open(`/print-bill?billId=${encodeURIComponent(allBillIds[0])}`, '_blank');
                           }}
                           className="mt-3 w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-emerald-600 text-base font-medium text-white hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-emerald-500 sm:mt-0 sm:ml-3 sm:w-auto sm:text-sm"
                         >
-                          Print All Bills ({allBillIds.length})
+                          Print Latest Bill
                         </button>
                       ) : null;
                     })()}

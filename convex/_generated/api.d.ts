@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as appointmentCounts from "../appointmentCounts.js";
 import type * as appointments from "../appointments.js";
 import type * as auth from "../auth.js";
 import type * as bills from "../bills.js";
@@ -41,6 +42,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  appointmentCounts: typeof appointmentCounts;
   appointments: typeof appointments;
   auth: typeof auth;
   bills: typeof bills;
