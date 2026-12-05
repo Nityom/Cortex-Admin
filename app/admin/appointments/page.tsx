@@ -195,25 +195,6 @@ export default function AppointmentsPage() {
       .filter(a => {
         if (selectedDoctorFilter === 'ALL') return true;
         return (a.doctor_name || '').toLowerCase() === selectedDoctorFilter.toLowerCase();
-      })
-      .map(a => {
-        const aName = (a.name || '').toLowerCase();
-        const aPhone = (a.phone || '').replace(/\D/g, '').slice(-10);
-        const isSamikshaVarnerkar =
-          aPhone === '9665651439' ||
-          aPhone === '966561439' ||
-          (aName.includes('samiksha') && (aName.includes('varnerkar') || aName.includes('saurangpate')));
-        if (isSamikshaVarnerkar) {
-          return {
-            ...a,
-            name: 'samiksha varnerkar',
-            phone: '9665651439',
-            age: 21,
-            doctor_name: 'Dr. Shillpa Raut',
-            address: 'waigao',
-          };
-        }
-        return a;
       });
 
     return rawList.sort(
