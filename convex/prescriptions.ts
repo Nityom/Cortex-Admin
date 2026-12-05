@@ -10,6 +10,17 @@ const billingArgs = v.object({
     discount: v.number(),
 });
 
+const getReferenceAliases = (referenceNumber: string) => {
+    const normalized = referenceNumber.trim().toUpperCase();
+    if (normalized.startsWith("CH")) {
+        return [normalized, normalized.replace(/^CH/i, "CRX")];
+    }
+    if (normalized.startsWith("CRX")) {
+        return [normalized, normalized.replace(/^CRX/i, "CH")];
+    }
+    return [normalized];
+};
+
 async function syncBillInTransaction(ctx: any, rxId: any, rx: any, billing: { patient_id: string; consultation_fee: number; discount: number }, previousRx?: any) {
     if (!rx.reference_number || !billing.patient_id) throw new Error("Patient record is required for billing.");
     const patientId = ctx.db.normalizeId("patients", billing.patient_id);
@@ -29,16 +40,33 @@ async function syncBillInTransaction(ctx: any, rxId: any, rx: any, billing: { pa
     const total = Math.round((gross - billing.discount) * 100) / 100;
     const existing = await ctx.db.query("bills").withIndex("by_prescription", (q: any) => q.eq("prescription_id", String(rxId))).first();
     if (existing) {
-        if (existing.reference_number !== rx.reference_number) throw new Error("The existing bill belongs to another patient.");
+        const rxReferences = getReferenceAliases(rx.reference_number);
+        const existingBillMatchesPatient = getReferenceAliases(existing.reference_number).some((reference) => rxReferences.includes(reference));
+        if (!existingBillMatchesPatient) throw new Error("The existing bill belongs to another patient.");
         let oldTreatments = previousRx?.treatment_done || [];
         if (typeof oldTreatments === "string") { try { oldTreatments = JSON.parse(oldTreatments); } catch { throw new Error("Saved procedure data is invalid. Review the bill before updating."); } }
-        const names = new Set((Array.isArray(oldTreatments) ? oldTreatments : []).map((t: any) => String(t.description || '').trim().toLowerCase()));
         let oldItems = existing.items;
         if (typeof oldItems === "string") { try { oldItems = JSON.parse(oldItems); } catch { throw new Error("Saved bill data is invalid. Review the bill before updating."); } }
-        if (!Array.isArray(oldItems) || oldItems.some((entry: any) => entry.item_type !== "consultation" && !/consultation/i.test(entry.description || '') && !names.has(String(entry.description || '').trim().toLowerCase()))) throw new Error("This bill contains services outside the prescription. Review it before updating to avoid losing charges.");
+        if (!Array.isArray(oldItems)) throw new Error("Saved bill data is invalid. Review the bill before updating.");
+        // Keep services entered directly on the bill. Prescription edits own only
+        // the consultation line and procedures already represented by the Rx.
+        const remainingTreatments = Array.isArray(oldTreatments) ? [...oldTreatments] : [];
+        const billOnlyItems = oldItems.filter((entry: any) => {
+            if (entry.item_type === "consultation" || /consultation/i.test(entry.description || "")) return false;
+            const name = String(entry.description || "").trim().toLowerCase();
+            const index = remainingTreatments.findIndex((t: any) => String(t.description || "").trim().toLowerCase() === name);
+            if (index < 0) return true;
+            remainingTreatments.splice(index, 1);
+            return false;
+        });
+        const preservedBillItems = billOnlyItems.map((entry: any, index: number) => ({
+            ...entry,
+            id: Number.isFinite(Number(entry.id)) ? Number(entry.id) : treatments.length + index + 2,
+        }));
+        items.push(...preservedBillItems);
         if (existing.paid_amount > total) throw new Error("The updated charges are less than payments already recorded. Review the bill before saving.");
         const balance = Math.round((total - existing.paid_amount) * 100) / 100;
-        await ctx.db.patch(existing._id, { patient_id: billing.patient_id, items, total_amount: total, discount_amount: billing.discount, balance_amount: balance, payment_status: balance <= 0 ? "PAID" : existing.paid_amount > 0 ? "PARTIAL" : "PENDING" });
+        await ctx.db.patch(existing._id, { patient_id: billing.patient_id, reference_number: rx.reference_number, items, total_amount: total, discount_amount: billing.discount, balance_amount: balance, payment_status: balance <= 0 ? "PAID" : existing.paid_amount > 0 ? "PARTIAL" : "PENDING" });
     } else {
         if (rx.opd_visit_id) {
             const other = await ctx.db.query("bills").withIndex("by_prescription", (q: any) => q.eq("prescription_id", `OPD_VISIT:${rx.opd_visit_id}`)).first();
@@ -50,17 +78,6 @@ async function syncBillInTransaction(ctx: any, rxId: any, rx: any, billing: { pa
         await ctx.db.insert("bills", { prescription_id: String(rxId), patient_id: billing.patient_id, reference_number: rx.reference_number, bill_number: `${prefix}${String(seq).padStart(3, "0")}`, total_amount: total, paid_amount: 0, balance_amount: total, payment_status: total === 0 ? "PAID" : "PENDING", items, discount_amount: billing.discount });
     }
 }
-
-const getReferenceAliases = (referenceNumber: string) => {
-    const normalized = referenceNumber.trim().toUpperCase();
-    if (normalized.startsWith("CH")) {
-        return [normalized, normalized.replace(/^CH/i, "CRX")];
-    }
-    if (normalized.startsWith("CRX")) {
-        return [normalized, normalized.replace(/^CRX/i, "CH")];
-    }
-    return [normalized];
-};
 
 const getPatientForReference = async (ctx: VisitDateContext, referenceNumber: string) => {
     for (const reference of getReferenceAliases(referenceNumber)) {

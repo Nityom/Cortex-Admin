@@ -346,9 +346,7 @@ export default function PrescriptionPrintModal({
                 <FileText className="w-3.5 h-3.5 text-emerald-700" />
                 <span>Live Print Preview (Exact A4 Output Representation)</span>
               </span>
-              <span className="text-[11px] font-semibold text-emerald-700 hidden sm:inline">
-                Scroll down to inspect full sheet • Live updates
-              </span>
+              
             </div>
 
             {/* Scrollable Viewport with Bottom Padding */}
