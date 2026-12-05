@@ -456,8 +456,8 @@ export default function PrescriptionLivePreview({
     if (enabledSections && enabledSections.clinical_notes === false) return null;
     const allInvestigations = [
       investigationText || formData.investigation,
-      ...(testsRequested || []).map((t) => `${t.name}${t.by_when ? ` (By: ${t.by_when})` : ''}`),
-    ].filter(Boolean).join(', ');
+      ...(testsRequested || []).map((t) => t.name),
+    ].filter(Boolean).join(', ').replace(/\s*\(By:\s*[^)]*\)/gi, '');
 
     const hasAnyNote = !!(formData.advice || procedureAdvice || drNotes || dietExercise || referralText || allInvestigations);
     if (!hasAnyNote) return null;
@@ -495,10 +495,9 @@ export default function PrescriptionLivePreview({
           </div>
         )}
         {allInvestigations && (
-          <div className="mt-1 text-slate-900">
-            <div className="font-extrabold">चाचणी / Investigations &amp; Tests:</div>
-            {(investigationText || formData.investigation) && <div>{investigationText || formData.investigation}</div>}
-            {!!testsRequested?.length && <table className="mt-1 w-full border-collapse text-left"><thead><tr className="border-b border-slate-300"><th className="py-1">Test</th><th className="py-1">When</th></tr></thead><tbody>{testsRequested.map((test, index) => <tr key={test.id || index} className="border-b border-slate-200"><td className="py-1">{test.name}</td><td className="py-1">{test.by_when || '—'}</td></tr>)}</tbody></table>}
+          <div className="text-slate-900 font-bold mt-1">
+            <span className="font-extrabold mr-1.5">चाचणी / Investigations &amp; Tests:</span>
+            <span className="font-semibold text-slate-800">{allInvestigations}</span>
           </div>
         )}
         {dietExercise && (

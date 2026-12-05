@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Edit2, Undo2, Sparkles, Plus, Check, X, Search, Trash2, FlaskConical, FileText } from 'lucide-react';
+import { Edit2, Undo2, Sparkles, Check, X, Search, Trash2, FlaskConical, FileText } from 'lucide-react';
 import SectionTemplatePicker from '@/components/SectionTemplatePicker';
 import AutoResizeTextarea from './AutoResizeTextarea';
 import {
@@ -621,7 +621,7 @@ export default function PrescriptionClinicalNotesSection({
                   testsRequested.length > 0
                     ? testsRequested.map((t) => ({ name: t.name, by_when: t.by_when }))
                     : newTestName.trim()
-                    ? [{ name: newTestName.trim(), by_when: 'Next Visit' }]
+                    ? [{ name: newTestName.trim(), by_when: '' }]
                     : []
                 }
                 category={docCategory}
@@ -649,6 +649,26 @@ export default function PrescriptionClinicalNotesSection({
             </div>
 
             <div className="w-px h-4 bg-slate-200 shrink-0 mx-0.5" />
+
+            {testsRequested.map((test, idx) => (
+              <span
+                key={test.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs font-semibold shrink-0 group transition hover:bg-emerald-100 shadow-2xs"
+              >
+                <span className="w-4 h-4 rounded-full bg-emerald-200/80 text-emerald-900 text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {idx + 1}
+                </span>
+                <span className="font-bold text-slate-800">{test.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setTestsRequested((prev) => prev.filter((item) => item.id !== test.id))}
+                  title={`Remove ${test.name}`}
+                  className="text-slate-400 hover:text-rose-600 font-bold ml-0.5 cursor-pointer p-0.5 transition"
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
 
             {/* Inline Input with Auto-Suggest */}
             <div className="relative flex-1 min-w-[200px] flex items-center gap-1.5">
@@ -693,20 +713,9 @@ export default function PrescriptionClinicalNotesSection({
                     }
                   }
                 }}
-                placeholder="Type or select a test"
+                placeholder={testsRequested.length === 0 ? "Add test name (press Enter to add)..." : "Add next test..."}
                 className="flex-1 min-w-[130px] bg-transparent border-none outline-none text-slate-800 text-xs sm:text-sm font-medium placeholder:text-slate-400"
               />
-
-              {/* Add Button */}
-              <button
-                type="button"
-                onClick={() => handleAddTest()}
-                title="Add Test (or press Enter)"
-                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shrink-0 shadow-2xs cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
 
               {/* Suggestions Dropdown */}
               {showTestSuggestions && testSuggestions.length > 0 && (
@@ -755,27 +764,6 @@ export default function PrescriptionClinicalNotesSection({
               </button>
             </div>
           </div>
-        </div>
-        <div className="mx-auto mt-4 w-full max-w-3xl overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-            <h4 className="text-sm font-semibold text-slate-800">Tests added</h4>
-            <span className="text-sm text-slate-500">{testsRequested.length} {testsRequested.length === 1 ? 'test' : 'tests'}</span>
-          </div>
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs font-semibold text-slate-500">
-              <tr><th scope="col" className="px-4 py-3">Test</th><th scope="col" className="px-4 py-3">When</th><th scope="col" className="px-4 py-3"><span className="sr-only">Remove</span></th></tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {testsRequested.length === 0 && <tr><td colSpan={3} className="px-4 py-8 text-center text-slate-500">No tests added yet.</td></tr>}
-              {testsRequested.map((test) => (
-                <tr key={test.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-4 font-semibold text-slate-800">{test.name}</td>
-                  <td className="px-4 py-3"><input type="text" value={test.by_when} onChange={(e) => setTestsRequested((prev) => prev.map((item) => item.id === test.id ? { ...item, by_when: e.target.value } : item))} aria-label={`When for ${test.name}`} placeholder="Add timing" className="w-full min-w-[120px] rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500" /></td>
-                  <td className="px-4 py-4 text-right"><button type="button" onClick={() => setTestsRequested((prev) => prev.filter((item) => item.id !== test.id))} aria-label={`Remove ${test.name}`} className="rounded-md p-2 text-rose-600 hover:bg-rose-50 cursor-pointer"><Trash2 className="h-4 w-4" aria-hidden="true" /></button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
       </div>
     </div>

@@ -431,7 +431,6 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
             saving={form.saving}
             isEditMode={form.isEditMode}
             handlePrintablePrescription={form.handlePrintablePrescription}
-            onSave={form.handleSaveOnly}
             onEmailPrescription={form.handleOpenEmailModal}
             nextReadyPatientName={form.nextReadyPatient?.name}
             onMoveToNextPatient={form.moveToNextReadyPatient}
