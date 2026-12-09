@@ -1937,7 +1937,17 @@ export function usePrescriptionForm() {
         }
       }
 
-      // Sharing requires an explicit action from the user.
+      // Automatically send prescription link to patient on WhatsApp on save
+      if (!options.skipWhatsApp && savedPrescription?.id && formData.phoneNumber) {
+        sendPrescriptionOnWhatsApp({
+          phoneNumber: formData.phoneNumber,
+          patientName: formData.patientName,
+          prescriptionId: String(savedPrescription.id),
+          doctorName: selectedDoctorName || 'Dr. Vipeen Raut',
+          date: formData.date,
+          diagnosis: allDiagnoses,
+        }).catch((err) => console.warn('Could not send prescription WhatsApp link:', err));
+      }
 
       if (!options.skipOperationalSideEffects) {
         // Re-saving a prescription must not deduct the same stock a second time.

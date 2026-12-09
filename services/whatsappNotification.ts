@@ -12,6 +12,10 @@ export interface SendPrescriptionWhatsAppParams {
   diagnosis?: string;
 }
 
+const WHATSAPP_API_BASE =
+  process.env.NEXT_PUBLIC_WHATSAPP_WEBHOOK_URL ||
+  'https://cortex-whatsapp-rho.vercel.app';
+
 export async function sendPrescriptionOnWhatsApp(
   params: SendPrescriptionWhatsAppParams
 ): Promise<{ success: boolean; error?: string }> {
@@ -20,7 +24,7 @@ export async function sendPrescriptionOnWhatsApp(
       return { success: false, error: 'Phone number and prescriptionId are required' };
     }
 
-    const res = await fetch('/api/whatsapp/send-prescription', {
+    const res = await fetch(`${WHATSAPP_API_BASE}/api/whatsapp/notify-prescription`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
