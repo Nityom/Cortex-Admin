@@ -555,6 +555,19 @@ export default function OPDManagementPage() {
     return formatDate(isoStr);
   };
 
+  // Set of appointment IDs booked via WhatsApp (from notes)
+  const whatsappAppointmentIds = useMemo(() => {
+    const set = new Set<string>();
+    if (allAppointments && Array.isArray(allAppointments)) {
+      for (const appt of allAppointments as any[]) {
+        if (appt?._id && String(appt.notes || "").toLowerCase().includes("whatsapp")) {
+          set.add(String(appt._id));
+        }
+      }
+    }
+    return set;
+  }, [allAppointments]);
+
   // Set of patient UHIDs with confirmed paid bills
   const paidUhidSet = useMemo(() => {
     const set = new Set<string>();
@@ -1931,12 +1944,30 @@ export default function OPDManagementPage() {
                       );
                       const waitDuration = getElapsedWaitTime(item.registeredAt, item.time, effectiveStatus);
 
+                      const isWhatsappBooking =
+                        String(item.id || "").startsWith("opd_wa_") ||
+                        String(item.id || "").startsWith("appointment_") ||
+                        (Boolean(item.appointmentId) && whatsappAppointmentIds.has(String(item.appointmentId)));
+
                       return <tr key={item.id} className="group transition-colors hover:bg-[#fbfdfb]">
                         <td className="px-5 py-4 text-sm tabular-nums text-[#829188]">{String(displayedQueue.length - index).padStart(2, "0")}</td>
                         <td className="px-4 py-4">
                           <div className="flex min-w-[205px] items-center justify-between gap-4">
                             <span className="min-w-0">
-                              <button type="button" onClick={() => startBilling(item)} className="block truncate text-left text-base font-bold text-[#176e56] hover:underline" aria-label={`Open patient details for ${item.name}`}>{item.name}</button>
+                              <span className="flex items-center gap-1.5">
+                                <button type="button" onClick={() => startBilling(item)} className="block truncate text-left text-base font-bold text-[#176e56] hover:underline" aria-label={`Open patient details for ${item.name}`}>{item.name}</button>
+                                {isWhatsappBooking && (
+                                  <span
+                                    title="Booked via WhatsApp"
+                                    aria-label="Booked via WhatsApp"
+                                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#e8f8ee] text-[#16a34a] border border-[#bbf7d0]"
+                                  >
+                                    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current" aria-hidden="true">
+                                      <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.516.078-1.188.109-1.906-.125-.453-.141-1.031-.328-1.766-.641-3.094-1.328-5.109-4.469-5.266-4.672-.156-.203-1.266-1.688-1.266-3.219s.797-2.281 1.078-2.594c.281-.312.609-.391.813-.391.203 0 .406 0 .594.016.188 0 .438-.078.688.516.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.109.203-.156.344-.313.516-.156.172-.328.391-.469.531-.156.156-.313.328-.141.641.188.313.813 1.344 1.75 2.172 1.203 1.078 2.219 1.406 2.531 1.563.313.156.5.125.688-.078.188-.203.797-.922 1.016-1.25.219-.313.422-.266.719-.156.297.109 1.875.891 2.203 1.047.313.156.531.234.609.375.078.141.078.797-.172 1.5z" />
+                                    </svg>
+                                  </span>
+                                )}
+                              </span>
                               {item.uhid ? (
                                 <span className="mt-1 block text-sm font-medium text-slate-500">{item.uhid}</span>
                               ) : null}
