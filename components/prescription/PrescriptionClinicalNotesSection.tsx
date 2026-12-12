@@ -124,6 +124,7 @@ interface PrescriptionClinicalNotesSectionProps {
   setGeneralExam: React.Dispatch<React.SetStateAction<string>>;
   selectedDoctorName?: string;
   onRestorePreviousNote?: (fieldKey: string) => void;
+  prescriptionId?: string;
 }
 
 export default function PrescriptionClinicalNotesSection({

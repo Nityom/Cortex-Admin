@@ -10,6 +10,7 @@ interface PrescriptionFindingsSectionProps {
   onChange: (val: string) => void;
   onRestorePreviousFindings?: () => void;
   category?: string;
+  prescriptionId?: string;
 }
 
 export default function PrescriptionFindingsSection({
