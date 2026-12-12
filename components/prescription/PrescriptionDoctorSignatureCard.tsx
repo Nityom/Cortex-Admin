@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { Printer, Mail, ArrowRight, Loader2, BookmarkPlus } from 'lucide-react';
 
 export interface DoctorOption {
   id?: string;
@@ -16,12 +15,6 @@ interface PrescriptionDoctorSignatureCardProps {
   handleDoctorSelect: (name: string) => void;
   includeSignature: boolean;
   setIncludeSignature: (val: boolean) => void;
-  loading: boolean;
-  saving: boolean;
-  isEditMode: boolean;
-  handlePrintablePrescription: () => void;
-  onEmailPrescription?: () => void;
-  onOpenSaveTemplate?: () => void;
   nextReadyPatientName?: string;
   onMoveToNextPatient?: () => void;
   movingToNextPatient?: boolean;
@@ -34,12 +27,6 @@ export default function PrescriptionDoctorSignatureCard({
   handleDoctorSelect,
   includeSignature,
   setIncludeSignature,
-  loading,
-  saving,
-  isEditMode,
-  handlePrintablePrescription,
-  onEmailPrescription,
-  onOpenSaveTemplate,
   nextReadyPatientName,
   onMoveToNextPatient,
   movingToNextPatient = false,
@@ -133,50 +120,6 @@ export default function PrescriptionDoctorSignatureCard({
         </div>
       </div>
 
-      {/* Main Save & Print Action Button */}
-      <div className="flex flex-col items-center gap-3 mt-8 pb-10">
-        <div className="flex flex-col sm:flex-row justify-center gap-4 w-full max-w-xl">
-          <button
-            type="submit"
-            disabled={loading || saving}
-            className="svasth-action svasth-action-primary flex-1 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Printer className="w-5 h-5" />
-            {loading
-              ? 'Saving...'
-              : saving
-              ? 'Saving Prescription...'
-              : isEditMode
-              ? 'Update & Print Prescription'
-              : 'Save & Print Prescription'}
-          </button>
-
-          {onOpenSaveTemplate && (
-            <button
-              type="button"
-              onClick={onOpenSaveTemplate}
-              disabled={loading || saving}
-              className="px-4 py-2.5 rounded-xl border border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 font-bold text-sm flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs disabled:cursor-not-allowed disabled:opacity-50"
-              title="Save entire prescription as master reusable template"
-            >
-              <BookmarkPlus className="w-4 h-4 text-purple-600" />
-              <span>Save as Template</span>
-            </button>
-          )}
-
-          {onEmailPrescription && (
-            <button
-              type="button"
-              onClick={onEmailPrescription}
-              disabled={loading || saving}
-              className="svasth-action svasth-action-tertiary disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Mail className="w-5 h-5" />
-              Email Rx
-            </button>
-          )}
-        </div>
-      </div>
     </>
   );
 }

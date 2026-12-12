@@ -899,8 +899,9 @@ function PrintPrescriptionContent() {
           html, body {
             margin: 0 !important;
             padding: 0 !important;
-            height: auto !important;
-            overflow: visible !important;
+            height: 100% !important;
+            max-height: 100% !important;
+            overflow: hidden !important;
             background: #fff !important;
             color: #000 !important;
             -webkit-print-color-adjust: exact !important;
@@ -917,9 +918,9 @@ function PrintPrescriptionContent() {
           .prescription-sheet {
             width: 100% !important;
             max-width: 100% !important;
-            height: auto !important;
-            max-height: none !important;
-            min-height: ${includeHeaderFooter ? '287mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
+            height: ${includeHeaderFooter ? '268mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
+            max-height: ${includeHeaderFooter ? '268mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
+            min-height: ${includeHeaderFooter ? '268mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
             margin: 0 !important;
             padding: 0 !important;
             box-shadow: none !important;
@@ -928,19 +929,23 @@ function PrintPrescriptionContent() {
             flex-direction: column !important;
             justify-content: space-between !important;
             box-sizing: border-box !important;
-            overflow: visible !important;
-            break-inside: auto !important;
+            overflow: hidden !important;
+            page-break-after: avoid !important;
+            page-break-inside: avoid !important;
+            page-break-before: avoid !important;
+            break-after: avoid !important;
+            break-inside: avoid !important;
           }
 
           .sheet-content {
-            height: auto !important;
-            max-height: none !important;
-            min-height: ${includeHeaderFooter ? '287mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
+            height: 100% !important;
+            max-height: ${includeHeaderFooter ? '268mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
+            min-height: ${includeHeaderFooter ? '268mm' : `calc(297mm - ${margins.top + margins.bottom}mm)`} !important;
             display: flex !important;
             flex-direction: column !important;
             justify-content: space-between !important;
-            overflow: visible !important;
-            break-inside: auto !important;
+            overflow: hidden !important;
+            page-break-inside: avoid !important;
           }
 
           .sheet-bottom-section {
@@ -951,7 +956,6 @@ function PrintPrescriptionContent() {
 
           .sheet-footer-fixed-bottom {
             margin-top: auto !important;
-            padding-top: 2mm !important;
             page-break-inside: avoid !important;
             page-break-before: avoid !important;
           }

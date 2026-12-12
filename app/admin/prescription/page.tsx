@@ -15,17 +15,26 @@ import {
   PrescriptionPastVisitsDashboard,
   PrescriptionDraftModal,
 } from '@/components/prescription';
-import { Mail, X } from 'lucide-react';
+import { BookmarkPlus, Mail, Printer, X } from 'lucide-react';
 
 export default function PrescriptionPage() {
   const form = usePrescriptionForm();
   const [mounted, setMounted] = React.useState(false);
+  const [compactView, setCompactView] = React.useState(true);
 
   React.useEffect(() => {
     setMounted(true);
   }, []);
 
   const isLoading = !mounted || form.isCheckingHistory;
+  const prescriptionBusy = form.loading || form.saving;
+  const openSaveTemplate = () => {
+    const diagnosis =
+      form.formData.de ||
+      form.diagnosesList.map((entry) => entry.diagnosis).filter(Boolean).join(', ');
+    form.setTemplateNameInput(diagnosis ? `${diagnosis} Protocol` : '');
+    form.setIsSaveTemplateModalOpen(true);
+  };
 
   return (
     <div className="min-h-screen bg-slate-50/70 p-3 sm:p-5 lg:p-6 space-y-5">
@@ -127,7 +136,7 @@ export default function PrescriptionPage() {
           hasDraft={!!form.currentDraft}
         />
       ) : (
-        <div className="max-w-7xl mx-auto space-y-5">
+        <div className="max-w-7xl mx-auto space-y-5 pb-[calc(7rem+env(safe-area-inset-bottom))]">
           {form.isEditMode && (
             <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-2.5 flex items-center justify-between text-amber-900 shadow-xs">
               <div className="flex items-center gap-2 text-xs font-semibold">
@@ -164,15 +173,7 @@ export default function PrescriptionPage() {
               form.refreshTemplates();
               form.setIsLoadTemplateModalOpen(true);
             }}
-            onOpenSaveTemplate={() => {
-              const diag =
-                form.formData.de ||
-                (form.diagnosesList && form.diagnosesList.length > 0
-                  ? form.diagnosesList.map((d: any) => d.diagnosis).filter(Boolean).join(', ')
-                  : '');
-              form.setTemplateNameInput(diag ? `${diag} Protocol` : '');
-              form.setIsSaveTemplateModalOpen(true);
-            }}
+            onOpenSaveTemplate={openSaveTemplate}
             onOpenEmailModal={form.handleOpenEmailModal}
             onOpenDraftModal={() => form.setIsDraftModalOpen(true)}
             hasDraft={!!form.currentDraft}
@@ -183,7 +184,47 @@ export default function PrescriptionPage() {
           />
 
           {/* 2. Reorderable Clinical Stack Container with Dedicated Drag Handle & Move Arrows */}
-          <PrescriptionSectionsContainer form={form} />
+          <div className={compactView ? 'sm:[zoom:0.9]' : undefined}>
+            <PrescriptionSectionsContainer form={form} />
+          </div>
+          <footer aria-label="Prescription actions" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white shadow-[0_-2px_12px_rgba(15,23,42,0.08)] print:hidden">
+            <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-end gap-2 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:gap-3 sm:px-6">
+              <button
+                type="button"
+                aria-pressed={compactView}
+                onClick={() => setCompactView((current) => !current)}
+                className="mr-auto hidden min-h-11 items-center rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 aria-pressed:border-emerald-300 aria-pressed:text-emerald-800 sm:inline-flex"
+              >
+                Compact view
+              </button>
+              <button
+                type="button"
+                onClick={form.handleOpenEmailModal}
+                disabled={prescriptionBusy}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:px-4 sm:text-sm"
+              >
+                <Mail aria-hidden="true" className="h-4 w-4 shrink-0" />
+                Email Rx
+              </button>
+              <button
+                type="button"
+                onClick={openSaveTemplate}
+                disabled={prescriptionBusy}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-2.5 py-2 text-xs font-bold text-purple-700 hover:bg-purple-100 disabled:opacity-50 sm:px-4 sm:text-sm"
+              >
+                <BookmarkPlus aria-hidden="true" className="h-4 w-4 shrink-0" />
+                Save as Template
+              </button>
+              <button
+                type="submit"
+                disabled={prescriptionBusy}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#176e56] px-2.5 py-2 text-xs font-bold text-white hover:bg-[#155944] disabled:opacity-50 sm:px-5 sm:text-sm"
+              >
+                <Printer aria-hidden="true" className="h-4 w-4 shrink-0" />
+                {prescriptionBusy ? 'Saving…' : form.isEditMode ? 'Update & Print Prescription' : 'Save & Print Prescription'}
+              </button>
+            </div>
+          </footer>
         </form>
 
         {/* 3. Prescription Live Preview (Below Save & Print Prescription) */}
