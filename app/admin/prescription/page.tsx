@@ -20,7 +20,6 @@ import { BookmarkPlus, Mail, Printer, X } from 'lucide-react';
 export default function PrescriptionPage() {
   const form = usePrescriptionForm();
   const [mounted, setMounted] = React.useState(false);
-  const [compactView, setCompactView] = React.useState(true);
 
   React.useEffect(() => {
     setMounted(true);
@@ -184,19 +183,9 @@ export default function PrescriptionPage() {
           />
 
           {/* 2. Reorderable Clinical Stack Container with Dedicated Drag Handle & Move Arrows */}
-          <div className={compactView ? 'sm:[zoom:0.9]' : undefined}>
-            <PrescriptionSectionsContainer form={form} />
-          </div>
+          <PrescriptionSectionsContainer form={form} />
           <footer aria-label="Prescription actions" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white shadow-[0_-2px_12px_rgba(15,23,42,0.08)] print:hidden">
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-end gap-2 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:gap-3 sm:px-6">
-              <button
-                type="button"
-                aria-pressed={compactView}
-                onClick={() => setCompactView((current) => !current)}
-                className="mr-auto hidden min-h-11 items-center rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 aria-pressed:border-emerald-300 aria-pressed:text-emerald-800 sm:inline-flex"
-              >
-                Compact view
-              </button>
               <button
                 type="button"
                 onClick={form.handleOpenEmailModal}
