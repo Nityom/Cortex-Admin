@@ -400,6 +400,7 @@ export const create = mutation({
         diagnosis: v.optional(v.string()),
         treatment_plan: v.optional(v.any()), // JSON
         findings: v.optional(v.string()),
+        obstetric_history: v.optional(v.string()),
         oral_exam_notes: v.optional(v.string()),
         selected_teeth: v.optional(v.any()), // JSON
         medicines: v.optional(v.any()), // JSON
@@ -514,6 +515,7 @@ export const update = mutation({
         diagnosis: v.optional(v.string()),
         treatment_plan: v.optional(v.any()), // JSON
         findings: v.optional(v.string()),
+        obstetric_history: v.optional(v.string()),
         oral_exam_notes: v.optional(v.string()),
         selected_teeth: v.optional(v.any()), // JSON
         medicines: v.optional(v.any()), // JSON
@@ -1814,3 +1816,13 @@ export const repairMismatchedVisitIds = mutation({
     },
 });
 
+
+export const autoSavePrescriptionObstetricHistory = mutation({
+  args: { id: v.string(), obstetric_history: v.string() },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.get(args.id as any);
+    if (!existing) throw new Error('Prescription not found.');
+    await ctx.db.patch(existing._id, { obstetric_history: args.obstetric_history });
+    return { success: true };
+  },
+});

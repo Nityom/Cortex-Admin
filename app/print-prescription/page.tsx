@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useState, Suspense, Fragment } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { getPrescriptionById } from '@/services/prescription';
 import { doctorService } from '@/services/doctors';
@@ -55,6 +55,7 @@ interface PrescriptionData {
   treatment_plan?: any[];
   oral_exam_notes?: string;
   findings?: string;
+  obstetric_history?: string;
   clinical_findings?: string;
   diet_exercise?: string;
   referral_doctor?: string;
@@ -315,6 +316,7 @@ function PrintPrescriptionContent() {
           chief_complaint: data.chief_complaint || data.cc || '',
           medical_history: data.medical_history || data.mh || '',
           findings: data.findings || data.clinical_findings || data.oral_exam_notes || '',
+          obstetric_history: data.obstetric_history || '',
           investigation: data.investigation || '',
           diagnosis: data.diagnosis || data.de || '',
           treatment_plan: Array.isArray(rawTreatmentPlan) ? rawTreatmentPlan : [],
@@ -505,6 +507,7 @@ function PrintPrescriptionContent() {
     'complaints',
     'diagnosis',
     'findings',
+    'obstetric_history',
     'drawing_board',
     'medicines',
     'clinical_notes',
@@ -625,6 +628,16 @@ function PrintPrescriptionContent() {
         </div>
       </div>
     );
+  };
+
+  const renderObstetricHistory = () => {
+    if (!isGyno || enabledSections.obstetric_history === false || !prescriptionData.obstetric_history?.trim()) return null;
+    return <div key="obstetric_history" className="clinical-strip-section" style={{ borderBottom: 'none', paddingBottom: '2px' }}>
+      <div className="clinical-strip-row" style={{ alignItems: 'flex-start' }}>
+        <span className="clinical-strip-lbl" style={{ minWidth: '135px' }}>Obstetric History:</span>
+        <span className="clinical-strip-val" style={{ whiteSpace: 'pre-line' }}>{prescriptionData.obstetric_history}</span>
+      </div>
+    </div>;
   };
 
   const renderDiagnosis = () => {
@@ -1658,7 +1671,9 @@ function PrintPrescriptionContent() {
                 case 'history':
                   return renderHistory();
                 case 'findings':
-                  return renderFindings();
+                  return <Fragment key="findings-group">{renderFindings()}{!effectiveOrder.includes('obstetric_history') && renderObstetricHistory()}</Fragment>;
+                case 'obstetric_history':
+                  return renderObstetricHistory();
                 case 'diagnosis':
                   return renderDiagnosis();
                 case 'drawing_board':

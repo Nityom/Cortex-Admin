@@ -30,12 +30,14 @@ import {
 import HealthPlixMedicineTable from '@/components/HealthPlixMedicineTable';
 import HealthPlixDrawingBoard from '@/components/HealthPlixDrawingBoard';
 import SectionTemplatePicker from '@/components/SectionTemplatePicker';
+import PrescriptionObstetricHistorySection from './PrescriptionObstetricHistorySection';
 
 export type PrescriptionSectionKey =
   | 'vitals'
   | 'history'
   | 'complaints'
   | 'findings'
+  | 'obstetric_history'
   | 'diagnosis'
   | 'procedure'
   | 'medicines'
@@ -49,6 +51,7 @@ export const DEFAULT_RX_SECTION_ORDER: PrescriptionSectionKey[] = [
   'complaints',
   'diagnosis',
   'findings',
+  'obstetric_history',
   'medicines',
   'clinical_notes',
   'next_visit',
@@ -63,6 +66,7 @@ export const RX_SECTION_TITLES: Record<PrescriptionSectionKey, string> = {
   complaints: 'Chief Complaints',
   diagnosis: 'Diagnosis',
   findings: 'Clinical Findings & Examination',
+  obstetric_history: 'Obstetric History',
   drawing_board: 'Drawing Board',
   medicines: 'Prescribed Medicines',
   clinical_notes: 'Advice, Diet & Investigations',
@@ -302,6 +306,16 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
             prescriptionId={form.prescriptionId || undefined}
           />
         );
+      case 'obstetric_history':
+        return isGynae ? (
+          <PrescriptionObstetricHistorySection
+            value={form.obstetricHistory}
+            onChange={form.setObstetricHistory}
+            onRestorePrevious={form.restorePreviousObstetricHistory}
+            category={doctorCategory}
+            prescriptionId={form.prescriptionId || undefined}
+          />
+        ) : null;
       case 'diagnosis':
         return (
           <PrescriptionDiagnosisSection
@@ -448,6 +462,8 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
         return <User className="w-4 h-4 text-slate-700" />;
       case 'diagnosis':
         return <Stethoscope className="w-4 h-4 text-slate-700" />;
+      case 'obstetric_history':
+        return <History className="w-4 h-4 text-slate-700" />;
       case 'findings':
         return <ClipboardList className="w-4 h-4 text-slate-700" />;
       case 'drawing_board':
@@ -474,7 +490,7 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
       {/* Main Clinical Stacked Layout */}
       <div className="space-y-3">
         {rxSectionOrder
-          .filter((sectionKey) => sectionKey !== 'history' && DEFAULT_RX_SECTION_ORDER.includes(sectionKey))
+          .filter((sectionKey) => (isGynae || sectionKey !== 'obstetric_history') && sectionKey !== 'history' && DEFAULT_RX_SECTION_ORDER.includes(sectionKey))
           .map((sectionKey, idx) => {
             const isBeingDragged = draggedSection === sectionKey;
             const isOver = dragOverSection === sectionKey && !isBeingDragged;
