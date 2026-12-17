@@ -33,7 +33,7 @@ import {
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { hospitalConfig } from "@/config/hospital";
-import { createPatient, getOrCreatePatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
+import { createPatient, updatePatient, getOrCreatePatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
 import { Patient } from "@/types/patient";
 import { PatientSearchIndex } from "@/lib/patientSearchIndex";
 import PatientRegistrationForm, { type RegistrationValues } from "@/components/PatientRegistrationForm";
@@ -592,7 +592,7 @@ export default function OPDManagementPage() {
     const list = selectedApptDate === todayStr ? liveTodayAppointments : liveSelectedDateAppointments;
     if (!list) return [];
     return list
-      .filter((a) => a.date === selectedApptDate)
+      .filter((a) => a.date === selectedApptDate && a.status !== "CANCELLED")
       .filter((a) => {
         if (apptDoctorFilter === "All") return true;
         return (a.doctor_name || "").toLowerCase() === apptDoctorFilter.toLowerCase();
@@ -949,21 +949,35 @@ export default function OPDManagementPage() {
       let patientId: string | undefined;
 
       try {
-        const res = await createPatient({
-          name: formData.name.trim(),
-          age: Number(formData.age) || 0,
-          sex: effectiveSex,
-          phone_number: cleanPhone,
-          address: formData.address.trim() || undefined,
-          email: formData.email.trim() || undefined,
-          whatsapp_number: formData.whatsapp_number.trim() || undefined,
-        } as any);
+        if (existingPatientFound?.id && !String(existingPatientFound.id).startsWith("TMP-")) {
+          patientId = String(existingPatientFound.id);
+          await updatePatient(patientId, {
+            name: formData.name.trim(),
+            age: Number(formData.age) || 0,
+            sex: effectiveSex,
+            phone_number: cleanPhone,
+            address: formData.address.trim() || undefined,
+            email: formData.email.trim() || undefined,
+            whatsapp_number: formData.whatsapp_number.trim() || undefined,
+          });
+          uhid = (existingPatientFound.reference_number || "").replace(/^CH/i, "CRX");
+        } else {
+          const res = await createPatient({
+            name: formData.name.trim(),
+            age: Number(formData.age) || 0,
+            sex: effectiveSex,
+            phone_number: cleanPhone,
+            address: formData.address.trim() || undefined,
+            email: formData.email.trim() || undefined,
+            whatsapp_number: formData.whatsapp_number.trim() || undefined,
+          } as any);
 
-        patientId = res ? String(res) : undefined;
+          patientId = res ? String(res) : undefined;
+        }
         // Check if patient reference exists in database
-        if (existingPatientFound?.reference_number) {
+        if (!uhid && existingPatientFound?.reference_number) {
           uhid = existingPatientFound.reference_number.replace(/^CH/i, "CRX");
-        } else if (patientId) {
+        } else if (!uhid && patientId) {
           const pt = await getPatientById(patientId);
           if (pt?.reference_number) {
             uhid = pt.reference_number.replace(/^CH/i, "CRX");

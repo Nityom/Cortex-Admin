@@ -24,7 +24,7 @@ const formatPatient = (p: any): Patient => {
     };
 };
 
-const clearPatientsCache = () => {
+export const clearPatientsCache = () => {
     if (typeof window === 'undefined') return;
     try {
         localStorage.removeItem(PATIENTS_CACHE_KEY);

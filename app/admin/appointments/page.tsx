@@ -6,7 +6,8 @@ import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Clock, User, Phone, Stethoscope, Pencil, Trash2, Search, X, MapPin } from 'lucide-react';
 import { useIsAdmin } from '@/hooks/use-is-admin';
-import { getPatientByPhoneNumber, getOrCreatePatient } from '@/services/patients';
+import { getPatientByPhoneNumber, getOrCreatePatient, updatePatient, clearPatientsCache } from '@/services/patients';
+import { clearPrescriptionCache } from '@/services/prescription';
 import { OPDQueueItem } from '@/services/opdQueue';
 import { hospitalConfig } from '@/config/hospital';
 import { formatDate } from '@/lib/utils';
@@ -58,6 +59,7 @@ export default function AppointmentsPage() {
   const [selectedDate, setSelectedDate] = useState(getTodayString());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<Id<"appointments"> | null>(null);
+  const [selectedExistingPatient, setSelectedExistingPatient] = useState<{ id?: string; uhid?: string; name?: string; phone?: string; age?: string; sex?: string; address?: string } | null>(null);
   const { isAdmin } = useIsAdmin();
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -129,7 +131,7 @@ export default function AppointmentsPage() {
     const term = debouncedSearchQuery.trim().toLowerCase();
     if (!term || term.length < 2) return [];
 
-    const map = new Map<string, { name: string; phone: string; age?: string; address?: string; uhid?: string; sex?: string }>();
+    const map = new Map<string, { id?: string; name: string; phone: string; age?: string; address?: string; uhid?: string; sex?: string }>();
 
     if (allPatients && Array.isArray(allPatients)) {
       allPatients.forEach((p: any) => {
@@ -138,9 +140,9 @@ export default function AppointmentsPage() {
         const age = p.age !== undefined && p.age !== null ? String(p.age) : '';
         const address = (p.address || p.city || '').trim();
         const uhid = (p.reference_number || p.uhid || '').trim();
-        const key = (phone || name.toLowerCase()).trim();
+        const key = (uhid || phone || name.toLowerCase()).trim();
         if (key && !map.has(key)) {
-          map.set(key, { name, phone, age, address, uhid, sex: p.sex });
+          map.set(key, { id: p._id ? String(p._id) : undefined, name, phone, age, address, uhid, sex: p.sex });
         }
       });
     }
@@ -344,12 +346,20 @@ export default function AppointmentsPage() {
     if (appt) {
       setEditingId(appt._id);
       const isGyn = isShillpaDoctor(appt.doctor_name);
+      const matchedQueueItem = Array.isArray(liveOpdQueue)
+        ? liveOpdQueue.find((q: any) => q.appointmentId === String(appt._id))
+        : undefined;
+      setSelectedExistingPatient(
+        matchedQueueItem?.patientId || matchedQueueItem?.uhid
+          ? { id: matchedQueueItem.patientId, uhid: matchedQueueItem.uhid, name: appt.name, phone: appt.phone, age: appt.age !== undefined && appt.age !== null ? String(appt.age) : '', sex: isGyn ? 'Female' : (matchedQueueItem.sex || (appt as any).sex || 'Male'), address: matchedQueueItem.address || (appt as any).address || '' }
+          : null
+      );
       setFormData({
         name: appt.name,
         phone: appt.phone,
         age: appt.age !== undefined && appt.age !== null ? String(appt.age) : '',
-        sex: isGyn ? 'Female' : ((appt as any).sex || 'Male'),
-        address: (appt as any).address || '',
+        sex: isGyn ? 'Female' : (matchedQueueItem?.sex || (appt as any).sex || 'Male'),
+        address: matchedQueueItem?.address || (appt as any).address || '',
         time: normalizeAppointmentTime(appt.time),
         doctor_name: appt.doctor_name || 'Dr. Vipeen Raut',
         duration_minutes: appt.duration_minutes || 30,
@@ -358,6 +368,7 @@ export default function AppointmentsPage() {
       });
     } else {
       setEditingId(null);
+      setSelectedExistingPatient(null);
       const defaultDoctor = selectedDoctorFilter !== 'ALL' ? selectedDoctorFilter : 'Dr. Vipeen Raut';
       const defaultTime = getNextAvailableTime(selectedDate, defaultDoctor);
       const isGyn = isShillpaDoctor(defaultDoctor);
@@ -379,15 +390,17 @@ export default function AppointmentsPage() {
     setIsModalOpen(true);
   };
 
-  const handleSelectPatient = (p: { name: string; phone: string; age?: string; address?: string; sex?: string }) => {
+  const handleSelectPatient = (p: { id?: string; uhid?: string; name: string; phone: string; age?: string; address?: string; sex?: string }) => {
     const isDocGyn = isShillpaDoctor(formData.doctor_name);
+    const effectiveSex = isDocGyn ? 'Female' : ((p.sex as any) || formData.sex || 'Male');
+    setSelectedExistingPatient({ id: p.id, uhid: p.uhid, name: p.name, phone: p.phone, age: p.age, sex: effectiveSex, address: p.address });
     setFormData(prev => ({
       ...prev,
       name: p.name,
       phone: p.phone,
       age: p.age || prev.age,
       address: p.address || prev.address,
-      sex: isDocGyn ? 'Female' : ((p.sex as any) || prev.sex || 'Male'),
+      sex: effectiveSex,
     }));
     setShowPatientDropdown(false);
     setPatientSearchQuery('');
@@ -429,18 +442,29 @@ export default function AppointmentsPage() {
       };
 
       if (editingId) {
-        await updateAppointment({ id: editingId, ...appointmentPayload });
+        const docName = formData.doctor_name || hospitalConfig.doctors[0]?.name || 'Dr. Vipeen Raut';
+        const effectiveSex = isShillpaDoctor(docName) ? 'Female' : (formData.sex || 'Male');
+        await updateAppointment({ id: editingId, ...appointmentPayload, sex: effectiveSex as any });
+        clearPrescriptionCache();
+        clearPatientsCache();
         try {
           let currentQueue: OPDQueueItem[] = [];
-          const raw = localStorage.getItem('cortex_opd_queue_v1');
-          if (raw) currentQueue = JSON.parse(raw);
+          if (Array.isArray(liveOpdQueue)) {
+            currentQueue = liveOpdQueue as any;
+          } else {
+            const raw = localStorage.getItem('cortex_opd_queue_v1');
+            if (raw) currentQueue = JSON.parse(raw);
+          }
           const existingQueueItem = currentQueue.find((q) => q.appointmentId === String(editingId));
+          const updatedPhone = formData.phone.trim();
+          const updatedName = formData.name.trim();
           if (existingQueueItem) {
             const updatedItem: OPDQueueItem = {
               ...existingQueueItem,
-              name: formData.name.trim(),
-              phone: formData.phone.trim(),
+              name: updatedName,
+              phone: updatedPhone,
               age: formData.age.trim() || existingQueueItem.age,
+              sex: effectiveSex as any,
               address: formData.address.trim() || existingQueueItem.address,
               doctor: formData.doctor_name || existingQueueItem.doctor,
               time: finalTime,
@@ -448,6 +472,54 @@ export default function AppointmentsPage() {
             const updatedQueue = currentQueue.map((q) => (q.id === existingQueueItem.id ? updatedItem : q));
             localStorage.setItem('cortex_opd_queue_v1', JSON.stringify(updatedQueue));
             await upsertOpdQueueMutation(updatedItem as any);
+          } else if (selectedDate === getTodayString()) {
+            const dept = docName.toLowerCase().includes('shillpa')
+              ? 'Obstetrics & Gynaecology'
+              : 'Orthopaedics & Joint Replacement';
+            let uhid = selectedExistingPatient?.uhid || '';
+            let patientId: string | undefined = selectedExistingPatient?.id;
+            const cleanPhone = updatedPhone.replace(/\D/g, '').slice(0, 10);
+            if (!patientId && cleanPhone) {
+              try {
+                const pt = await getPatientByPhoneNumber(cleanPhone, updatedName);
+                if (pt) {
+                  patientId = pt.id;
+                  uhid = (pt.reference_number || '').replace(/^CH/i, 'CRX');
+                }
+              } catch {}
+            }
+            const targetDocKey = docName.toLowerCase().replace(/l+/g, 'l');
+            const doctorItems = currentQueue.filter((q) => {
+              const qDoc = (q.doctor || '').toLowerCase().replace(/l+/g, 'l');
+              return qDoc.includes(targetDocKey) || targetDocKey.includes(qDoc);
+            });
+            const existingTokens = doctorItems.map((q) => parseInt(q.token, 10)).filter((n) => !isNaN(n) && n > 0);
+            const nextToken = existingTokens.length > 0 ? Math.max(...existingTokens) + 1 : 1;
+            const queueItem: OPDQueueItem = {
+              id: `opd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              token: String(nextToken).padStart(2, '0'),
+              uhid: uhid || 'CRX0001',
+              patientId,
+              appointmentId: String(editingId),
+              name: updatedName,
+              age: formData.age.trim() || '—',
+              ageUnit: 'years',
+              sex: effectiveSex as any,
+              phone: updatedPhone,
+              address: formData.address.trim() || '',
+              doctor: docName,
+              department: dept,
+              priority: 'Normal',
+              visitType: 'Appointment',
+              status: 'Waiting',
+              vitals: {},
+              consultationFee: 0,
+              paymentMode: 'Free / Exempt',
+              registeredAt: new Date(`${selectedDate}T${finalTime || '09:00'}:00`).toISOString(),
+              time: finalTime,
+            };
+            await upsertOpdQueueMutation(queueItem as any);
+            await updateAppointment({ id: editingId, status: 'CONFIRMED' });
           }
         } catch {}
       } else {
@@ -464,15 +536,29 @@ export default function AppointmentsPage() {
           const sex = isGynae ? 'Female' : (formData.sex || 'Male');
 
           // 1. Resolve Patient UHID & patientId
-          let uhid = '';
-          let patientId: string | undefined = undefined;
-          let isExistingPatient = false;
+          let uhid = selectedExistingPatient?.uhid || '';
+          let patientId: string | undefined = selectedExistingPatient?.id;
+          let isExistingPatient = Boolean(selectedExistingPatient?.id);
           const cleanPhone = (formData.phone || '').replace(/\D/g, '').slice(0, 10);
           const patientName = formData.name.trim();
-          if (cleanPhone) {
+          if (patientId && !String(patientId).startsWith('TMP-')) {
+            isExistingPatient = true;
+            uhid = (selectedExistingPatient?.uhid || '').replace(/^CH/i, 'CRX');
+            try {
+              await updatePatient(String(patientId), {
+                name: patientName,
+                phone_number: cleanPhone || formData.phone.trim(),
+                age: Number(formData.age) || 0,
+                sex: sex as any,
+                address: formData.address.trim() || undefined,
+              });
+              clearPrescriptionCache();
+              clearPatientsCache();
+            } catch {}
+          } else if (cleanPhone) {
             try {
               const pt = await getPatientByPhoneNumber(cleanPhone, patientName);
-              if (pt && (!pt.name || pt.name.trim().toLowerCase() === patientName.toLowerCase())) {
+              if (pt) {
                 isExistingPatient = true;
                 patientId = pt.id;
                 uhid = (pt.reference_number || '').replace(/^CH/i, 'CRX');

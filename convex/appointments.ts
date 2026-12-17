@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { adjustDailyAppointmentCount } from "./appointmentCounts";
+import { syncPatientFromAppointmentUpdate } from "./patients";
 
 /** One-time migration – run via: npx convex run appointments:migrateFields */
 export const migrateFields = mutation({
@@ -197,6 +198,7 @@ export const update = mutation({
     name: v.optional(v.string()),
     phone: v.optional(v.string()),
     age: v.optional(v.union(v.string(), v.number())),
+    sex: v.optional(v.union(v.literal("Male"), v.literal("Female"), v.literal("Other"))),
     address: v.optional(v.string()),
     date: v.optional(v.string()),
     time: v.optional(v.string()),
@@ -210,7 +212,7 @@ export const update = mutation({
     is_offline: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const { id, ...updates } = args;
+    const { id, sex, ...updates } = args;
     const current = await ctx.db.get(id);
     if (!current) throw new Error("Appointment not found");
 
@@ -249,6 +251,29 @@ export const update = mutation({
     if (updates.date && updates.date !== current.date) {
       await adjustDailyAppointmentCount(ctx, current.date, -1);
       await adjustDailyAppointmentCount(ctx, updates.date, 1);
+    }
+
+    const patientFieldsChanged =
+      updates.name !== undefined ||
+      updates.phone !== undefined ||
+      updates.age !== undefined ||
+      updates.address !== undefined ||
+      sex !== undefined ||
+      updates.doctor_name !== undefined ||
+      updates.time !== undefined;
+    if (patientFieldsChanged) {
+      await syncPatientFromAppointmentUpdate(ctx, {
+        appointmentId: String(id),
+        oldName: current.name,
+        oldPhone: current.phone,
+        name: updates.name,
+        phone: updates.phone,
+        age: updates.age !== undefined ? String(updates.age) : undefined,
+        sex,
+        address: updates.address,
+        doctor_name: updates.doctor_name,
+        time: updates.time,
+      });
     }
     return id;
   },

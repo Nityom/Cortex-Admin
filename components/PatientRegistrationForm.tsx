@@ -5,7 +5,7 @@ import { useMutation, useQuery } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import { hospitalConfig } from '@/config/hospital';
 import { isShillpaDoctor, isVipeenDoctor } from '@/lib/doctorColors';
-import { getOrCreatePatient } from '@/services/patients';
+import { getOrCreatePatient, updatePatient } from '@/services/patients';
 import type { Patient } from '@/types/patient';
 import PatientSearchInput from '@/components/PatientSearchInput';
 
@@ -42,6 +42,7 @@ export default function PatientRegistrationForm({ mode, patients, initialPatient
   const doctorGroupName = useId();
   const [error, setError] = useState('');
   const createAppointment = useMutation(api.appointments.create);
+  const upsertOpdQueue = useMutation(api.opd_queue.upsert);
   const bookedSlots = useQuery(api.appointments.getBookedSlots, mode === 'appointment' && date && values.doctor ? { date, doctor_name: values.doctor } : 'skip');
   const patientLookupKey = patient ? String(patient.id || patient.reference_number || patient.phone_number || patient.name) : '';
   const lastVisits = useQuery(
@@ -77,16 +78,68 @@ export default function PatientRegistrationForm({ mode, patients, initialPatient
     try {
       if (mode === 'walkin') await onWalkIn?.(values, patient);
       else {
-        const matched = patient && patient.name.trim().toLowerCase() === values.name.trim().toLowerCase() && patient.phone_number === values.phone ? patient : null;
-        const saved = matched || await getOrCreatePatient({ name: values.name.trim(), phone_number: values.phone, age: Number(values.age), sex: values.sex, address: values.address.trim() || undefined });
-        await createAppointment({ name: saved.name, phone: saved.phone_number, age: String(saved.age), address: saved.address || undefined, doctor_name: values.doctor, date, time, notes: notes.trim() || undefined, status: 'CONFIRMED', is_offline: true });
+        const cleanName = values.name.trim();
+        const cleanAddress = values.address.trim() || undefined;
+        let saved = patient;
+        if (patient?.id && !String(patient.id).startsWith('TMP-')) {
+          const changed =
+            patient.name.trim() !== cleanName ||
+            patient.phone_number !== values.phone ||
+            String(patient.age ?? '') !== String(values.age) ||
+            patient.sex !== values.sex ||
+            (patient.address || '') !== (cleanAddress || '');
+          if (changed) {
+            await updatePatient(String(patient.id), {
+              name: cleanName,
+              phone_number: values.phone,
+              age: Number(values.age),
+              sex: values.sex,
+              address: cleanAddress,
+            });
+            saved = { ...patient, name: cleanName, phone_number: values.phone, age: Number(values.age), sex: values.sex, address: cleanAddress };
+          }
+        } else {
+          saved = await getOrCreatePatient({ name: cleanName, phone_number: values.phone, age: Number(values.age), sex: values.sex, address: cleanAddress });
+        }
+        const resolvedName = saved?.name || cleanName;
+        const resolvedPhone = saved?.phone_number || values.phone;
+        const resolvedAge = String(saved?.age ?? values.age);
+        const resolvedAddress = saved?.address || cleanAddress;
+        const apptId = await createAppointment({ name: resolvedName, phone: resolvedPhone, age: resolvedAge, address: resolvedAddress, doctor_name: values.doctor, date, time, notes: notes.trim() || undefined, status: 'CONFIRMED', is_offline: true });
+        const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        if (date === todayIst && apptId) {
+          const isGynae = isGynaeDoctor(hospitalConfig.doctors.find(d => d.name === values.doctor)) || isShillpaDoctor(values.doctor);
+          await upsertOpdQueue({
+            id: `opd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            token: '00',
+            uhid: (saved?.reference_number || '').replace(/^CH/i, 'CRX') || 'CRX0001',
+            patientId: saved?.id ? String(saved.id) : undefined,
+            appointmentId: String(apptId),
+            name: resolvedName,
+            age: resolvedAge || '—',
+            ageUnit: 'years',
+            sex: values.sex,
+            phone: resolvedPhone,
+            address: resolvedAddress || '',
+            doctor: values.doctor,
+            department: isGynae ? 'Obstetrics & Gynaecology' : 'Orthopaedics & Joint Replacement',
+            priority: 'Normal',
+            visitType: saved?.id ? 'Routine Follow-up' : 'Appointment',
+            status: 'Waiting',
+            vitals: {},
+            consultationFee: 0,
+            paymentMode: 'Free / Exempt',
+            registeredAt: `${date}T${time || '09:00'}:00+05:30`,
+            time,
+          } as any);
+        }
         onBooked?.();
       }
     } catch (e: any) { setError(e?.message || 'Unable to save. Please try again.'); } finally { lock.current = false; setBusy(false); }
   };
   return <form onSubmit={submit} className="flex min-h-[650px] flex-col rounded-2xl border border-slate-200 bg-white p-8 shadow-sm max-[1100px]:min-h-0 max-[1100px]:p-6 [@media(max-height:800px)]:min-h-0 [@media(max-height:800px)]:p-4 max-[800px]:p-4">
     <div className="grid gap-7 max-[1100px]:gap-4 [@media(max-height:800px)]:gap-3">
-      <div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-semibold text-slate-700">Full Name <span className="text-red-600">*</span><PatientSearchInput value={values.name} searchType="name" required patients={patients} onChange={name => { setValues(v => ({ ...v, name })); if (patient && name !== patient.name) setPatient(null); }} onSelectPatient={selectPatient} inputClassName={`${input} !pl-10 !pr-9`} /></label><label className="text-sm font-semibold text-slate-700">Mobile Number <span className="text-red-600">*</span><PatientSearchInput value={values.phone} searchType="phone" required patients={patients} onChange={phone => { setValues(v => ({ ...v, phone: phone.replace(/\D/g, '').slice(0, 10) })); if (patient && phone !== patient.phone_number) setPatient(null); }} onSelectPatient={selectPatient} inputClassName={`${input} !pl-10 !pr-9`} /></label></div>
+      <div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-semibold text-slate-700">Full Name <span className="text-red-600">*</span><PatientSearchInput value={values.name} searchType="name" required patients={patients} onChange={name => { setValues(v => ({ ...v, name })); if (patient && !name.trim() && !values.phone.trim()) setPatient(null); }} onSelectPatient={selectPatient} inputClassName={`${input} !pl-10 !pr-9`} /></label><label className="text-sm font-semibold text-slate-700">Mobile Number <span className="text-red-600">*</span><PatientSearchInput value={values.phone} searchType="phone" required patients={patients} onChange={phone => { const cleaned = phone.replace(/\D/g, '').slice(0, 10); setValues(v => ({ ...v, phone: cleaned })); if (patient && !values.name.trim() && !cleaned) setPatient(null); }} onSelectPatient={selectPatient} inputClassName={`${input} !pl-10 !pr-9`} /></label></div>
       <div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-semibold text-slate-700">Age <span className="text-red-600">*</span><input className={input} type="number" min="0" max="150" required value={values.age} onChange={e => setValues({ ...values, age: e.target.value })}/></label><label className="text-sm font-semibold text-slate-700">Gender <span className="text-red-600">*</span><select className={input} value={values.sex} onChange={e => { setManualGender(true); setValues({ ...values, sex: e.target.value as RegistrationValues['sex'] }); }}><option>Male</option><option>Female</option><option>Other</option></select></label></div>
       <label className="text-sm font-semibold text-slate-700">Address / City<textarea className={`${input} h-[90px] resize-y py-3 max-[1100px]:h-16 [@media(max-height:800px)]:h-14`} value={values.address} onChange={e => setValues({ ...values, address: e.target.value })}/></label>
       <fieldset className="m-0 border-0 p-0">

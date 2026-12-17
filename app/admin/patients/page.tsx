@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { getAllPrescriptions, Prescription as PrescriptionType, deletePrescription } from '@/services/prescription';
-import { deletePatient, getPatients, migratePatientsToCRX, updatePatient, createPatient, getPatientByPhoneNumber } from '@/services/patients';
+import { getAllPrescriptions, Prescription as PrescriptionType, deletePrescription, clearPrescriptionCache } from '@/services/prescription';
+import { deletePatient, getPatients, migratePatientsToCRX, updatePatient, createPatient, getPatientByPhoneNumber, clearPatientsCache } from '@/services/patients';
 import { getAll as getAllBills } from '@/services/bills';
 import { Patient } from '@/types/patient';
 import { PatientSearchIndex } from '@/lib/patientSearchIndex';
@@ -252,28 +252,9 @@ const ViewPatients = () => {
 
       // Group prescriptions by UHID, falling back to phone + name combination
       prescriptionsWithBills.forEach(prescription => {
-        let cleanPhone = (prescription.phone_number || '').replace(/\D/g, '').slice(-10);
-        let rxName = (prescription.patient_name || '').trim();
-        let refNum = (prescription.reference_number || '').replace(/^CH/i, 'CRX').trim();
-
-        const isSamiksha =
-          cleanPhone === '9665651439' ||
-          cleanPhone === '966561439' ||
-          refNum === 'CRX0069' ||
-          refNum === 'CRX4469' ||
-          refNum === 'CRX7494' ||
-          (rxName.toLowerCase().includes('samiksha') && (rxName.toLowerCase().includes('varnerkar') || rxName.toLowerCase().includes('saurangpate')));
-
-        if (isSamiksha) {
-          cleanPhone = '9665651439';
-          rxName = 'samiksha varnerkar';
-          refNum = 'CRX0069';
-          prescription.patient_name = 'samiksha varnerkar';
-          prescription.phone_number = '9665651439';
-          prescription.reference_number = 'CRX0069';
-          prescription.sex = 'Female';
-          prescription.age = '21';
-        }
+        const cleanPhone = (prescription.phone_number || '').replace(/\D/g, '').slice(-10);
+        const rxName = (prescription.patient_name || '').trim();
+        const refNum = (prescription.reference_number || '').replace(/^CH/i, 'CRX').trim();
 
         const key = refNum
           ? `ref:${refNum}`
@@ -295,7 +276,7 @@ const ViewPatients = () => {
 
           const parsedAge = parseInt(prescription.age, 10);
           const fallbackAge = existingPatient?.age ? parseInt(String(existingPatient.age), 10) : 0;
-          const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : (!isNaN(fallbackAge) && fallbackAge > 0 ? fallbackAge : (isSamiksha ? 21 : 0));
+          const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : (!isNaN(fallbackAge) && fallbackAge > 0 ? fallbackAge : 0);
 
           patientMap.set(key, {
             id: existingPatient?.id || 'TMP-' + Math.random().toString(36).substring(2, 7), // Use DB ID if exists, or create a temporary ID
@@ -303,7 +284,7 @@ const ViewPatients = () => {
             name: rxName,
             phone_number: cleanPhone || 'Unknown',
             age: validAge,
-            sex: prescription.sex || existingPatient?.sex || (isSamiksha ? 'Female' : 'Male'),
+            sex: prescription.sex || existingPatient?.sex || 'Male',
             latestVisit: prescription.prescription_date,
             totalVisits: 1,
             prescriptions: [prescription],
@@ -343,23 +324,9 @@ const ViewPatients = () => {
 
       // Also include any registered patients from database that do not have prescriptions yet
       dbPatients.forEach((dbp) => {
-        let cleanPhone = (dbp.phone_number || '').replace(/\D/g, '').slice(-10);
-        let ptName = (dbp.name || '').trim();
-        let refNum = (dbp.reference_number || '').replace(/^CH/i, 'CRX').trim();
-
-        const isSamiksha =
-          cleanPhone === '9665651439' ||
-          cleanPhone === '966561439' ||
-          refNum === 'CRX0069' ||
-          refNum === 'CRX4469' ||
-          refNum === 'CRX7494' ||
-          (ptName.toLowerCase().includes('samiksha') && (ptName.toLowerCase().includes('varnerkar') || ptName.toLowerCase().includes('saurangpate')));
-
-        if (isSamiksha) {
-          cleanPhone = '9665651439';
-          ptName = 'samiksha varnerkar';
-          refNum = 'CRX0069';
-        }
+        const cleanPhone = (dbp.phone_number || '').replace(/\D/g, '').slice(-10);
+        const ptName = (dbp.name || '').trim();
+        const refNum = (dbp.reference_number || '').replace(/^CH/i, 'CRX').trim();
 
         const key = refNum
           ? `ref:${refNum}`
@@ -368,7 +335,7 @@ const ViewPatients = () => {
               : `name:${ptName.toLowerCase()}`);
 
         const parsedAge = parseInt(String(dbp.age || ''), 10);
-        const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : (isSamiksha ? 21 : 0);
+        const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : 0;
 
         if (!patientMap.has(key)) {
           patientMap.set(key, {
@@ -377,7 +344,7 @@ const ViewPatients = () => {
             name: ptName,
             phone_number: cleanPhone || '—',
             age: validAge,
-            sex: (isSamiksha ? 'Female' : (dbp.sex || 'Female')),
+            sex: dbp.sex || 'Female',
             latestVisit: '',
             totalVisits: 0,
             prescriptions: [],
@@ -635,6 +602,18 @@ const ViewPatients = () => {
         });
       }
 
+      clearPrescriptionCache();
+      clearPatientsCache();
+
+      const updatedPrescriptions = selectedPatient.prescriptions.map((rx) => ({
+        ...rx,
+        patient_name: cleanName,
+        phone_number: cleanPhone,
+        age: String(cleanAge),
+        sex: editPatientForm.sex,
+        email: cleanEmail || rx.email,
+      }));
+
       const updatedSelected: PatientWithPrescriptions = {
         ...selectedPatient,
         id: patientId,
@@ -644,6 +623,7 @@ const ViewPatients = () => {
         sex: editPatientForm.sex,
         email: cleanEmail,
         address: cleanAddress,
+        prescriptions: updatedPrescriptions,
       };
 
       setSelectedPatient(updatedSelected);
