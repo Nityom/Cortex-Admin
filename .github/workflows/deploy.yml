@@ -88,24 +88,29 @@ jobs:
             done
           fi
 
+          LFTP_OK=0
           if command -v lftp >/dev/null 2>&1; then
-            lftp -c "
+            if timeout 300 lftp -c "
               set ssl:verify-certificate no;
               set ftp:ssl-allow true;
               set ftp:passive-mode true;
               set ftp:use-site-utime no;
               set mirror:set-permissions off;
               set mirror:overwrite true;
-              set net:max-retries 10;
+              set net:max-retries 3;
               set net:reconnect-interval-base 2;
-              set net:timeout 60;
-              set cmd:fail-exit no;
+              set net:timeout 20;
+              set cmd:fail-exit yes;
               open ftp://$FTP_USER:$FTP_PASS@$FTP_HOST;
-              mirror --reverse --only-newer --no-perms --no-umask --parallel=4 --verbose=1 out/ $FTP_DIR;
+              mirror --reverse --no-perms --no-umask --parallel=2 --verbose=1 out/ $FTP_DIR;
               bye;
-            " || true
-          else
-            echo "LFTP not available, executing fallback python FTP deployment..."
+            "; then
+              LFTP_OK=1
+            fi
+          fi
+
+          if [ "$LFTP_OK" -ne 1 ]; then
+            echo "LFTP unavailable or failed, executing fallback python FTP deployment..."
             python3 - << 'EOF'
           import os, sys, ftplib
 
