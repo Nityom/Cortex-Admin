@@ -379,6 +379,8 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
             setFollowupUnit={form.setFollowupUnit}
             followupDate={form.formData.followupDate}
             onUpdateFollowupDate={(d) => form.setFormData((prev: any) => ({ ...prev, followupDate: d }))}
+            selectedDoctorName={form.selectedDoctorName}
+            liveDoctors={form.liveDoctors}
           />
         );
       case 'clinical_notes':

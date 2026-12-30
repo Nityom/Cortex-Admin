@@ -182,11 +182,32 @@ export function getDoctorProfile(doctorName?: string): DoctorProfile | undefined
   );
 }
 
+export interface DoctorLeavePeriod {
+  start_date: string; // YYYY-MM-DD (inclusive)
+  end_date: string;   // YYYY-MM-DD (inclusive)
+  reason?: string;
+}
+
 export interface LiveDoctorFeeRecord {
   name: string;
   first_visit_fee?: number;
   followup_fee?: number;
   followup_validity_days?: number;
+  leave_periods?: DoctorLeavePeriod[];
+}
+
+function matchLiveDoctorRecord(
+  doctorName?: string,
+  liveDoctors?: LiveDoctorFeeRecord[]
+): LiveDoctorFeeRecord | undefined {
+  if (!liveDoctors || liveDoctors.length === 0) return undefined;
+  const doc = getDoctorProfile(doctorName);
+  const targetName = (doctorName || doc?.name || '').toLowerCase().trim();
+  if (!targetName) return undefined;
+  return liveDoctors.find((d) => {
+    const candidate = (d.name || '').toLowerCase().trim();
+    return candidate === targetName || candidate.includes(targetName) || targetName.includes(candidate);
+  });
 }
 
 /** Resolve live fee settings from Convex doctors list, falling back to hospitalConfig defaults */
@@ -201,14 +222,7 @@ export function resolveDoctorFeeConfig(
     followupValidityDays: 30,
   };
 
-  if (!liveDoctors || liveDoctors.length === 0) return fallback;
-
-  const targetName = (doctorName || doc?.name || '').toLowerCase().trim();
-  const matched = liveDoctors.find((d) => {
-    const candidate = (d.name || '').toLowerCase().trim();
-    return candidate === targetName || candidate.includes(targetName) || targetName.includes(candidate);
-  });
-
+  const matched = matchLiveDoctorRecord(doctorName, liveDoctors);
   if (!matched) return fallback;
 
   return {
@@ -216,6 +230,46 @@ export function resolveDoctorFeeConfig(
     followupVisit: matched.followup_fee ?? fallback.followupVisit,
     followupValidityDays: matched.followup_validity_days ?? fallback.followupValidityDays,
   };
+}
+
+/** Returns all scheduled leave periods for a doctor, optionally filtering out past leaves before minEndDate (YYYY-MM-DD). */
+export function getDoctorLeavePeriods(
+  doctorName?: string,
+  liveDoctors?: LiveDoctorFeeRecord[],
+  minEndDate?: string
+): DoctorLeavePeriod[] {
+  const matched = matchLiveDoctorRecord(doctorName, liveDoctors);
+  const raw = Array.isArray(matched?.leave_periods) ? matched.leave_periods : [];
+  return raw
+    .filter((p) => p && /^\d{4}-\d{2}-\d{2}$/.test(p.start_date) && /^\d{4}-\d{2}-\d{2}$/.test(p.end_date))
+    .filter((p) => !minEndDate || p.end_date >= minEndDate)
+    .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.end_date.localeCompare(b.end_date));
+}
+
+/** Returns the matching leave period if dateStr (YYYY-MM-DD) falls inside any leave period for the doctor. */
+export function getDoctorLeaveForDate(
+  doctorName?: string,
+  dateStr?: string,
+  liveDoctors?: LiveDoctorFeeRecord[]
+): DoctorLeavePeriod | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const periods = getDoctorLeavePeriods(doctorName, liveDoctors);
+  return periods.find((p) => dateStr >= p.start_date && dateStr <= p.end_date) || null;
+}
+
+/** Format YYYY-MM-DD as concise human readable date (e.g. 30 Dec 2026). */
+export function formatLeaveDateLabel(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function formatLeaveRangeLabel(leave: DoctorLeavePeriod): string {
+  if (leave.start_date === leave.end_date) {
+    return formatLeaveDateLabel(leave.start_date);
+  }
+  return `${formatLeaveDateLabel(leave.start_date)} – ${formatLeaveDateLabel(leave.end_date)}`;
 }
 
 /** Helper to calculate consultation charge based on previous visits within validity days */

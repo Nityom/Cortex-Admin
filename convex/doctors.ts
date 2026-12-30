@@ -85,10 +85,61 @@ export const list = query({
         first_visit_fee: (d as any).first_visit_fee ?? defaults.first_visit_fee,
         followup_fee: (d as any).followup_fee ?? defaults.followup_fee,
         followup_validity_days: (d as any).followup_validity_days ?? defaults.followup_validity_days,
+        leave_periods: Array.isArray((d as any).leave_periods) ? (d as any).leave_periods : [],
       };
     });
   },
 });
+
+async function findOrSeedDoctorForSettings(
+  ctx: any,
+  id: string | undefined,
+  name: string,
+  now: number
+) {
+  let existing = await ctx.db.query("doctors").collect();
+  if (existing.length === 0) {
+    for (const doc of DEFAULT_MAIN_DOCTORS) {
+      await ctx.db.insert("doctors", {
+        ...doc,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    existing = await ctx.db.query("doctors").collect();
+  }
+
+  let target: any = null;
+  if (id && !id.startsWith("default_")) {
+    try {
+      const normalized = ctx.db.normalizeId("doctors", id);
+      if (normalized) target = await ctx.db.get(normalized);
+    } catch {
+      // Fallback to name lookup
+    }
+  }
+  if (!target) {
+    const cleanName = name.trim().toLowerCase();
+    target = existing.find((d: any) => d.name.trim().toLowerCase() === cleanName);
+  }
+  return target;
+}
+
+function normalizeLeavePeriods(
+  periods: Array<{ start_date: string; end_date: string; reason?: string }>
+) {
+  return periods
+    .filter((p) => /^\d{4}-\d{2}-\d{2}$/.test(p.start_date) && /^\d{4}-\d{2}-\d{2}$/.test(p.end_date))
+    .map((p) => {
+      const start = p.start_date <= p.end_date ? p.start_date : p.end_date;
+      const end = p.start_date <= p.end_date ? p.end_date : p.start_date;
+      const reason = p.reason?.trim();
+      return reason
+        ? { start_date: start, end_date: end, reason }
+        : { start_date: start, end_date: end };
+    })
+    .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.end_date.localeCompare(b.end_date));
+}
 
 export const updateFeeSettings = mutation({
   args: {
@@ -97,40 +148,28 @@ export const updateFeeSettings = mutation({
     first_visit_fee: v.number(),
     followup_fee: v.number(),
     followup_validity_days: v.number(),
+    leave_periods: v.optional(
+      v.array(
+        v.object({
+          start_date: v.string(),
+          end_date: v.string(),
+          reason: v.optional(v.string()),
+        })
+      )
+    ),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
-    let existing = await ctx.db.query("doctors").collect();
-    if (existing.length === 0) {
-      for (const doc of DEFAULT_MAIN_DOCTORS) {
-        await ctx.db.insert("doctors", {
-          ...doc,
-          created_at: now,
-          updated_at: now,
-        });
-      }
-      existing = await ctx.db.query("doctors").collect();
-    }
-
-    let target: any = null;
-    if (args.id && !args.id.startsWith("default_")) {
-      try {
-        const normalized = ctx.db.normalizeId("doctors", args.id);
-        if (normalized) target = await ctx.db.get(normalized);
-      } catch {
-        // Fallback to name lookup
-      }
-    }
-    if (!target) {
-      const cleanName = args.name.trim().toLowerCase();
-      target = existing.find((d) => d.name.trim().toLowerCase() === cleanName);
-    }
+    const target = await findOrSeedDoctorForSettings(ctx, args.id, args.name, now);
+    const normalizedLeaves =
+      args.leave_periods !== undefined ? normalizeLeavePeriods(args.leave_periods) : undefined;
 
     if (target) {
       await ctx.db.patch(target._id, {
         first_visit_fee: Math.max(0, args.first_visit_fee),
         followup_fee: Math.max(0, args.followup_fee),
         followup_validity_days: Math.max(0, args.followup_validity_days),
+        ...(normalizedLeaves !== undefined ? { leave_periods: normalizedLeaves } : {}),
         updated_at: now,
       });
       return { success: true, id: target._id };
@@ -144,10 +183,53 @@ export const updateFeeSettings = mutation({
       first_visit_fee: Math.max(0, args.first_visit_fee),
       followup_fee: Math.max(0, args.followup_fee),
       followup_validity_days: Math.max(0, args.followup_validity_days),
+      ...(normalizedLeaves !== undefined ? { leave_periods: normalizedLeaves } : {}),
       created_at: now,
       updated_at: now,
     });
     return { success: true, id: insertedId };
+  },
+});
+
+export const updateLeavePeriods = mutation({
+  args: {
+    id: v.optional(v.string()),
+    name: v.string(),
+    leave_periods: v.array(
+      v.object({
+        start_date: v.string(),
+        end_date: v.string(),
+        reason: v.optional(v.string()),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const target = await findOrSeedDoctorForSettings(ctx, args.id, args.name, now);
+    const normalizedLeaves = normalizeLeavePeriods(args.leave_periods);
+
+    if (target) {
+      await ctx.db.patch(target._id, {
+        leave_periods: normalizedLeaves,
+        updated_at: now,
+      });
+      return { success: true, id: target._id, leave_periods: normalizedLeaves };
+    }
+
+    const defaults = getDefaultDoctorFees(args.name);
+    const insertedId = await ctx.db.insert("doctors", {
+      name: args.name.trim(),
+      doctor_type: "MAIN",
+      status: "ACTIVE",
+      joining_date: new Date().toISOString().slice(0, 10),
+      first_visit_fee: defaults.first_visit_fee,
+      followup_fee: defaults.followup_fee,
+      followup_validity_days: defaults.followup_validity_days,
+      leave_periods: normalizedLeaves,
+      created_at: now,
+      updated_at: now,
+    });
+    return { success: true, id: insertedId, leave_periods: normalizedLeaves };
   },
 });
 

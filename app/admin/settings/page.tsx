@@ -4,16 +4,24 @@ import React, { useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { hospitalConfig, resolveDoctorFeeConfig } from "@/config/hospital";
+import {
+  DoctorLeavePeriod,
+  formatLeaveRangeLabel,
+  hospitalConfig,
+  resolveDoctorFeeConfig,
+} from "@/config/hospital";
 import { getDoctorBadgeStyle } from "@/lib/doctorColors";
 import {
+  CalendarOff,
   CheckCircle2,
   Clock,
   IndianRupee,
+  Plus,
   RefreshCw,
   Save,
   Settings,
   Stethoscope,
+  Trash2,
 } from "lucide-react";
 
 interface DoctorFeeDraft {
@@ -23,16 +31,22 @@ interface DoctorFeeDraft {
   firstVisitFee: string;
   followupFee: string;
   followupValidityDays: string;
+  leavePeriods: DoctorLeavePeriod[];
+  newLeaveStart: string;
+  newLeaveEnd: string;
+  newLeaveReason: string;
 }
 
 export default function AdminSettingsPage() {
   const doctors = useQuery(api.doctors.list, {});
   const updateFeeSettings = useMutation(api.doctors.updateFeeSettings);
+  const updateLeavePeriods = useMutation(api.doctors.updateLeavePeriods);
 
   const [drafts, setDrafts] = useState<DoctorFeeDraft[]>([]);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [savedKey, setSavedKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   useEffect(() => {
     if (doctors === undefined) return;
@@ -46,6 +60,9 @@ export default function AdminSettingsPage() {
             first_visit_fee: doc.first_visit_fee,
             followup_fee: doc.followup_fee,
             followup_validity_days: doc.followup_validity_days,
+            leave_periods: Array.isArray((doc as any).leave_periods)
+              ? ((doc as any).leave_periods as DoctorLeavePeriod[])
+              : [],
           }))
         : hospitalConfig.doctors.map((doc) => ({
             id: undefined,
@@ -54,11 +71,13 @@ export default function AdminSettingsPage() {
             first_visit_fee: doc.consultationFee.firstVisit,
             followup_fee: doc.consultationFee.followupVisit,
             followup_validity_days: doc.consultationFee.followupValidityDays,
+            leave_periods: [] as DoctorLeavePeriod[],
           }));
 
-    setDrafts(
+    setDrafts((prev) =>
       sourceList.map((doc) => {
         const resolved = resolveDoctorFeeConfig(doc.name, [doc]);
+        const prevDraft = prev.find((p) => p.name === doc.name);
         return {
           id: doc.id,
           name: doc.name,
@@ -68,6 +87,10 @@ export default function AdminSettingsPage() {
           followupValidityDays: String(
             doc.followup_validity_days ?? resolved.followupValidityDays
           ),
+          leavePeriods: doc.leave_periods,
+          newLeaveStart: prevDraft?.newLeaveStart || "",
+          newLeaveEnd: prevDraft?.newLeaveEnd || "",
+          newLeaveReason: prevDraft?.newLeaveReason || "",
         };
       })
     );
@@ -88,6 +111,99 @@ export default function AdminSettingsPage() {
     setErrorMsg(null);
   };
 
+  const handleLeaveInputChange = (
+    index: number,
+    field: "newLeaveStart" | "newLeaveEnd" | "newLeaveReason",
+    value: string
+  ) => {
+    setDrafts((prev) =>
+      prev.map((item, idx) => {
+        if (idx !== index) return item;
+        if (field === "newLeaveStart") {
+          const nextEnd = item.newLeaveEnd && item.newLeaveEnd >= value ? item.newLeaveEnd : value;
+          return { ...item, newLeaveStart: value, newLeaveEnd: nextEnd };
+        }
+        return { ...item, [field]: value };
+      })
+    );
+    setErrorMsg(null);
+  };
+
+  const handleAddLeavePeriod = async (index: number) => {
+    const draft = drafts[index];
+    if (!draft) return;
+    const start = draft.newLeaveStart.trim();
+    const end = (draft.newLeaveEnd || draft.newLeaveStart).trim();
+    if (!start) {
+      setErrorMsg(`Please pick a leave start date for ${draft.name}.`);
+      return;
+    }
+    const normalizedStart = start <= end ? start : end;
+    const normalizedEnd = start <= end ? end : start;
+    const reason = draft.newLeaveReason.trim();
+    const newPeriod: DoctorLeavePeriod = reason
+      ? { start_date: normalizedStart, end_date: normalizedEnd, reason }
+      : { start_date: normalizedStart, end_date: normalizedEnd };
+
+    const nextPeriods = [...draft.leavePeriods, newPeriod].sort(
+      (a, b) => a.start_date.localeCompare(b.start_date) || a.end_date.localeCompare(b.end_date)
+    );
+
+    setSavingKey(draft.name);
+    setErrorMsg(null);
+    try {
+      await updateLeavePeriods({
+        id: draft.id,
+        name: draft.name,
+        leave_periods: nextPeriods,
+      });
+      setDrafts((prev) =>
+        prev.map((item, idx) =>
+          idx === index
+            ? { ...item, leavePeriods: nextPeriods, newLeaveStart: "", newLeaveEnd: "", newLeaveReason: "" }
+            : item
+        )
+      );
+      setSavedKey(draft.name);
+      setTimeout(() => {
+        setSavedKey((current) => (current === draft.name ? null : current));
+      }, 3000);
+    } catch (err) {
+      console.error("Failed to add doctor leave period:", err);
+      setErrorMsg(`Failed to save leave date for ${draft.name}. Please try again.`);
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleRemoveLeavePeriod = async (index: number, leaveIndex: number) => {
+    const draft = drafts[index];
+    if (!draft) return;
+    const nextPeriods = draft.leavePeriods.filter((_, i) => i !== leaveIndex);
+
+    setSavingKey(draft.name);
+    setErrorMsg(null);
+    try {
+      await updateLeavePeriods({
+        id: draft.id,
+        name: draft.name,
+        leave_periods: nextPeriods,
+      });
+      setDrafts((prev) =>
+        prev.map((item, idx) => (idx === index ? { ...item, leavePeriods: nextPeriods } : item))
+      );
+      setSavedKey(draft.name);
+      setTimeout(() => {
+        setSavedKey((current) => (current === draft.name ? null : current));
+      }, 3000);
+    } catch (err) {
+      console.error("Failed to remove doctor leave period:", err);
+      setErrorMsg(`Failed to remove leave date for ${draft.name}. Please try again.`);
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
   const handleSaveDoctor = async (draft: DoctorFeeDraft) => {
     const firstVisit = Math.max(0, Number(draft.firstVisitFee) || 0);
     const followup = Math.max(0, Number(draft.followupFee) || 0);
@@ -102,6 +218,7 @@ export default function AdminSettingsPage() {
         first_visit_fee: firstVisit,
         followup_fee: followup,
         followup_validity_days: validityDays,
+        leave_periods: draft.leavePeriods,
       });
       setSavedKey(draft.name);
       setTimeout(() => {
@@ -130,6 +247,7 @@ export default function AdminSettingsPage() {
             1,
             Number(draft.followupValidityDays) || 1
           ),
+          leave_periods: draft.leavePeriods,
         });
       }
       setSavedKey("__all__");
@@ -341,6 +459,104 @@ export default function AdminSettingsPage() {
                       • Revisit within{" "}
                       <strong className="text-slate-900">{daysNum} days</strong>:{" "}
                       <strong className="text-slate-900">₹{followNum}</strong>
+                    </div>
+
+                    {/* Doctor Leave / Unavailable Dates */}
+                    <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                          <CalendarOff className="w-3.5 h-3.5 text-rose-600" />
+                          <span>Leave Period / Unavailable Dates</span>
+                        </label>
+                        {draft.leavePeriods.filter((p) => p.end_date >= todayIso).length > 0 && (
+                          <span className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                            {draft.leavePeriods.filter((p) => p.end_date >= todayIso).length} scheduled
+                          </span>
+                        )}
+                      </div>
+
+                      {draft.leavePeriods.length > 0 && (
+                        <div className="space-y-1.5">
+                          {draft.leavePeriods.map((period, leaveIdx) => {
+                            const isPast = period.end_date < todayIso;
+                            return (
+                              <div
+                                key={`${period.start_date}-${period.end_date}-${leaveIdx}`}
+                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${
+                                  isPast
+                                    ? "bg-slate-50 border-slate-200 text-slate-400"
+                                    : "bg-rose-50/70 border-rose-200 text-rose-900"
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold">{formatLeaveRangeLabel(period)}</span>
+                                  {period.reason && (
+                                    <span className="ml-1.5 font-medium opacity-80">• {period.reason}</span>
+                                  )}
+                                  {isPast && <span className="ml-1.5 text-[10px] uppercase font-bold">(Past)</span>}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveLeavePeriod(index, leaveIdx)}
+                                  disabled={savingKey !== null}
+                                  title="Remove leave date"
+                                  className="p-1 text-slate-400 hover:text-rose-600 rounded-md hover:bg-white transition cursor-pointer shrink-0 disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                            From Date
+                          </label>
+                          <input
+                            type="date"
+                            min={todayIso}
+                            value={draft.newLeaveStart}
+                            onChange={(e) => handleLeaveInputChange(index, "newLeaveStart", e.target.value)}
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                            To Date
+                          </label>
+                          <input
+                            type="date"
+                            min={draft.newLeaveStart || todayIso}
+                            value={draft.newLeaveEnd}
+                            onChange={(e) => handleLeaveInputChange(index, "newLeaveEnd", e.target.value)}
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={draft.newLeaveReason}
+                          onChange={(e) => handleLeaveInputChange(index, "newLeaveReason", e.target.value)}
+                          placeholder="Reason (optional, e.g. Out of station)"
+                          className="flex-1 min-w-0 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAddLeavePeriod(index)}
+                          disabled={savingKey !== null || !draft.newLeaveStart}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold transition shrink-0 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Leave</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Syncs live to Prescription follow-up date warnings and WhatsApp appointment booking.
+                      </p>
                     </div>
                   </div>
 

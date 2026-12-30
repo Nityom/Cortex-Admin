@@ -123,6 +123,7 @@ export default defineSchema({
     patient_id: v.string(),
     reference_number: v.string(),
     bill_number: v.optional(v.string()),
+    bill_date: v.optional(v.string()), // YYYY-MM-DD (used for backfilled bills)
     total_amount: v.number(),
     paid_amount: v.number(),
     balance_amount: v.number(),
@@ -134,7 +135,8 @@ export default defineSchema({
   })
     .index("by_prescription", ["prescription_id"])
     .index("by_patient", ["patient_id"])
-    .index("by_status", ["payment_status"]),
+    .index("by_status", ["payment_status"])
+    .index("by_bill_date", ["bill_date"]),
 
   medicines: defineTable({
     name: v.string(),
@@ -510,6 +512,15 @@ export default defineSchema({
     first_visit_fee: v.optional(v.number()),
     followup_fee: v.optional(v.number()),
     followup_validity_days: v.optional(v.number()),
+    leave_periods: v.optional(
+      v.array(
+        v.object({
+          start_date: v.string(), // YYYY-MM-DD (inclusive)
+          end_date: v.string(),   // YYYY-MM-DD (inclusive)
+          reason: v.optional(v.string()),
+        })
+      )
+    ),
     created_at: v.optional(v.number()),
     updated_at: v.optional(v.number()),
   })
