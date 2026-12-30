@@ -12,6 +12,7 @@ import {
   Edit2,
   X,
   Phone,
+  MessageCircle,
 } from 'lucide-react';
 
 interface PrescriptionPatientBannerProps {
@@ -36,9 +37,14 @@ interface PrescriptionPatientBannerProps {
   isNewPatient?: boolean;
   setRepeatPatient?: (isRepeat: boolean) => void;
   consultationCharge?: number;
+  setConsultationCharge?: (val: number) => void;
+  applyConsultationCharge?: boolean;
+  setApplyConsultationCharge?: (val: boolean) => void;
   onOpenLoadTemplate: () => void;
   onOpenSaveTemplate: () => void;
   onOpenEmailModal?: () => void;
+  onSendWhatsApp?: () => void;
+  sendingWhatsApp?: boolean;
   onOpenDraftModal?: () => void;
   hasDraft?: boolean;
   showDraftBanner?: boolean;
@@ -59,9 +65,14 @@ export default function PrescriptionPatientBanner({
   isNewPatient = true,
   setRepeatPatient,
   consultationCharge,
+  setConsultationCharge,
+  applyConsultationCharge = true,
+  setApplyConsultationCharge,
   onOpenLoadTemplate,
   onOpenSaveTemplate,
   onOpenEmailModal,
+  onSendWhatsApp,
+  sendingWhatsApp = false,
   onOpenDraftModal,
   hasDraft = false,
   showDraftBanner = false,
@@ -232,10 +243,47 @@ export default function PrescriptionPatientBanner({
                 ? 'bg-amber-500 text-white border-amber-600'
                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
             }`}
-            title={!isNewPatient ? 'Repeat Patient (Discounted visit)' : '1st Visit'}
+            title={!isNewPatient ? 'Repeat Patient (Follow-up visit)' : '1st Visit'}
           >
             {!isNewPatient ? 'Repeat Patient' : '1st Visit'}
           </button>
+
+          {/* Visible Consultation Fee Pill (editable directly in prescription header) */}
+          {consultationCharge !== undefined && (
+            <div
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold shadow-2xs whitespace-nowrap ${
+                applyConsultationCharge
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-500'
+              }`}
+              title="Consultation fee saved with prescription"
+            >
+              {setApplyConsultationCharge && (
+                <input
+                  type="checkbox"
+                  aria-label="Apply consultation fee"
+                  checked={applyConsultationCharge}
+                  onChange={(e) => setApplyConsultationCharge(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-emerald-600 cursor-pointer"
+                />
+              )}
+              <span className="text-[11px] font-semibold text-slate-600">Fee ₹</span>
+              {setConsultationCharge && applyConsultationCharge ? (
+                <input
+                  type="number"
+                  min="0"
+                  aria-label="Consultation fee amount"
+                  value={consultationCharge || ''}
+                  onChange={(e) => setConsultationCharge(Math.max(0, parseFloat(e.target.value) || 0))}
+                  className="w-12 bg-white border border-emerald-200 rounded-md px-1.5 py-0.5 text-xs font-extrabold text-emerald-900 tabular-nums outline-none focus:border-emerald-500"
+                />
+              ) : (
+                <span className="font-extrabold tabular-nums">
+                  {applyConsultationCharge ? consultationCharge : 0}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Quick Action Pills: Load Template, Save Template, Draft & Mail Rx */}
           {onOpenLoadTemplate && (
@@ -284,6 +332,19 @@ export default function PrescriptionPatientBanner({
               title="Email Prescription to Patient"
             >
               <Mail className="w-4 h-4" />
+            </button>
+          )}
+
+          {onSendWhatsApp && (
+            <button
+              type="button"
+              onClick={onSendWhatsApp}
+              disabled={sendingWhatsApp}
+              className="inline-flex h-9 items-center justify-center gap-1.5 px-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition cursor-pointer shadow-2xs disabled:opacity-50 whitespace-nowrap"
+              title="Send Prescription on WhatsApp"
+            >
+              <MessageCircle className="w-4 h-4 text-[#128C7E]" />
+              <span className="hidden sm:inline">{sendingWhatsApp ? 'Sending…' : 'WhatsApp'}</span>
             </button>
           )}
         </div>

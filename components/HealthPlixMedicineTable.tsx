@@ -369,6 +369,8 @@ export default function HealthPlixMedicineTable({
 }: HealthPlixMedicineTableProps) {
   const [editingCompositionIndex, setEditingCompositionIndex] = useState<number | null>(null);
   const [compositionDraft, setCompositionDraft] = useState<string>('');
+  const [editingMedicineIndex, setEditingMedicineIndex] = useState<number | null>(null);
+  const [editingMedicineName, setEditingMedicineName] = useState<string>('');
   const [newMedSearch, setNewMedSearch] = useState<string>('');
 
   // Medical Template Dialog states
@@ -614,6 +616,57 @@ export default function HealthPlixMedicineTable({
     const updated = [...medicines];
     updated.splice(medIndex, 1);
     onChange(updated);
+  };
+
+  // Inline edit existing medicine name (custom text or selecting from dropdown)
+  const handleCommitMedicineNameEdit = (medIndex: number, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      setEditingMedicineIndex(null);
+      return;
+    }
+    const upperName = trimmed.toUpperCase();
+    const updated = [...medicines];
+    const current = updated[medIndex];
+    if (!current) {
+      setEditingMedicineIndex(null);
+      return;
+    }
+    const matched = medicineOptions.find((m) => m.name.toLowerCase() === trimmed.toLowerCase());
+    const master = findMasterMedicine(upperName);
+    const nextComp = matched?.composition || master?.composition || current.composition || '';
+    updated[medIndex] = {
+      ...current,
+      name: upperName,
+      composition: nextComp,
+    };
+    onChange(updated);
+    if (onAutoSaveMedicine) {
+      onAutoSaveMedicine(upperName, nextComp);
+    }
+    triggerMedAutoSaved();
+    setEditingMedicineIndex(null);
+  };
+
+  const handleReplaceRowWithMedicine = (medIndex: number, med: Medicine) => {
+    const linked = getLinkedMedicineDefaults(med.name);
+    const master = findMasterMedicine(med.name);
+    const comp = med.composition || master?.composition || linked.details || '';
+    const updated = [...medicines];
+    const current = updated[medIndex];
+    if (!current) return;
+
+    updated[medIndex] = {
+      ...current,
+      name: med.name.toUpperCase(),
+      composition: comp,
+    };
+    onChange(updated);
+    if (onAutoSaveMedicine) {
+      onAutoSaveMedicine(med.name.toUpperCase(), comp);
+    }
+    triggerMedAutoSaved();
+    setEditingMedicineIndex(null);
   };
 
   // Update a schedule field
@@ -1086,9 +1139,64 @@ export default function HealthPlixMedicineTable({
                           {isFirstSchedule ? (
                             <div className="flex items-start justify-between gap-1.5 min-h-[34px]">
                               <div className="min-w-0 flex-1">
-                                <div className="font-bold text-slate-900 text-sm leading-snug uppercase tracking-tight truncate" title={med.name}>
-                                  {med.name}
-                                </div>
+                                {editingMedicineIndex === medIndex ? (
+                                  <div className="flex items-center gap-1">
+                                    <div className="min-w-0 flex-1">
+                                      <MedicineSearchInput
+                                        value={editingMedicineName}
+                                        onChangeName={setEditingMedicineName}
+                                        onSelectMedicine={(selectedMed) => handleReplaceRowWithMedicine(medIndex, selectedMed)}
+                                        options={medicineOptions}
+                                        placeholder="Edit medicine name"
+                                        index={medIndex}
+                                        autoFocus
+                                        onEnterKey={(val) => handleCommitMedicineNameEdit(medIndex, val)}
+                                        onEscape={() => setEditingMedicineIndex(null)}
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCommitMedicineNameEdit(medIndex, editingMedicineName)}
+                                      className="p-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
+                                      title="Save medicine name"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMedicineIndex(null)}
+                                      className="p-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
+                                      title="Cancel editing"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-1.5 group/medname">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMedicineIndex(medIndex);
+                                        setEditingMedicineName(med.name || '');
+                                      }}
+                                      className="font-bold text-slate-900 hover:text-emerald-700 text-sm leading-snug uppercase tracking-tight truncate text-left cursor-pointer"
+                                      title={`${med.name} (Click to edit medicine)`}
+                                    >
+                                      {med.name}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMedicineIndex(medIndex);
+                                        setEditingMedicineName(med.name || '');
+                                      }}
+                                      className="text-slate-400 hover:text-emerald-700 p-0.5 rounded transition cursor-pointer shrink-0"
+                                      title="Edit medicine name"
+                                    >
+                                      <Edit2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                )}
                                 <div className="flex items-center gap-1.5 text-xs text-slate-500 leading-snug mt-0.5">
                                   <button
                                     type="button"
@@ -1395,7 +1503,7 @@ export default function HealthPlixMedicineTable({
                           <button
                             type="button"
                             onClick={() => handleRemoveSchedule(medIndex, schIndex)}
-                            className="text-slate-300 hover:text-red-600 transition p-1.5 rounded opacity-0 group-hover:opacity-100 cursor-pointer"
+                            className="text-slate-400 hover:text-red-600 hover:bg-red-50 transition p-1.5 rounded cursor-pointer"
                             title={schedules.length > 1 ? 'Remove this schedule frequency' : 'Delete medicine from prescription'}
                           >
                             <Trash2 className="w-4 h-4" />

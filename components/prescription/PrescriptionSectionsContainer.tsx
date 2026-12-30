@@ -84,14 +84,20 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
   const rxSectionOrder: PrescriptionSectionKey[] = form.rxSectionOrder || DEFAULT_RX_SECTION_ORDER;
   const setRxSectionOrder = form.setRxSectionOrder || (() => { });
 
-  // Only Drawing Board has open/collapse toggle
+  // Collapsible sections (Drawing Board, Procedure Done, and Doctor Signature default collapsed)
   const [isDrawingBoardOpen, setIsDrawingBoardOpen] = useState(false);
+  const [isProcedureOpen, setIsProcedureOpen] = useState(false);
+  const [isSignatureOpen, setIsSignatureOpen] = useState(false);
   const anonymousDrawingKey = useRef(`cortex_drawing_session_${Date.now()}_${Math.random().toString(36).slice(2)}`);
 
   useEffect(() => {
     const handleExpandCustom = (e: any) => {
       if (e.detail === 'drawing_board') {
         setIsDrawingBoardOpen(true);
+      } else if (e.detail === 'procedure') {
+        setIsProcedureOpen(true);
+      } else if (e.detail === 'signature') {
+        setIsSignatureOpen(true);
       }
     };
     window.addEventListener('cortex_expand_section', handleExpandCustom);
@@ -346,6 +352,8 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
             setRepeatPatient={form.setRepeatPatient}
             saveProcedureToCatalog={form.saveProcedureToCatalog}
             defaultDate={form.formData.date}
+            selectedDoctorName={form.selectedDoctorName}
+            liveDoctors={form.liveDoctors}
           />
         );
       case 'medicines':
@@ -494,7 +502,21 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
           .map((sectionKey, idx) => {
             const isBeingDragged = draggedSection === sectionKey;
             const isOver = dragOverSection === sectionKey && !isBeingDragged;
-            const isCollapsed = sectionKey === 'drawing_board' && !isDrawingBoardOpen;
+            const isCollapsible = sectionKey === 'drawing_board' || sectionKey === 'procedure' || sectionKey === 'signature';
+            const isSectionOpen =
+              sectionKey === 'drawing_board'
+                ? isDrawingBoardOpen
+                : sectionKey === 'procedure'
+                ? isProcedureOpen
+                : sectionKey === 'signature'
+                ? isSignatureOpen
+                : true;
+            const isCollapsed = isCollapsible && !isSectionOpen;
+            const setSectionOpen = (open: boolean) => {
+              if (sectionKey === 'drawing_board') setIsDrawingBoardOpen(open);
+              else if (sectionKey === 'procedure') setIsProcedureOpen(open);
+              else if (sectionKey === 'signature') setIsSignatureOpen(open);
+            };
 
             return (
               <div
@@ -550,9 +572,9 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
                 )}
 
                 {isCollapsed ? (
-                  /* Collapsed Drawing Board Row */
+                  /* Collapsed Summary Row */
                   <div
-                    onClick={() => setIsDrawingBoardOpen(true)}
+                    onClick={() => setSectionOpen(true)}
                     className="bg-white rounded-2xl border border-slate-200/90 shadow-xs hover:border-slate-300 hover:shadow-sm px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 cursor-pointer transition-all duration-150 select-none group"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
@@ -578,9 +600,28 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
                         {RX_SECTION_TITLES[sectionKey]}
                       </span>
 
-                      {form.drawingDataUrl && (
+                      {sectionKey === 'drawing_board' && form.drawingDataUrl && (
                         <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full shrink-0 ml-1">
                           ✓ Sketch saved
+                        </span>
+                      )}
+                      {sectionKey === 'procedure' && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {form.applyConsultationCharge && (
+                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full shrink-0">
+                              Fee: ₹{form.consultationCharge || 0}
+                            </span>
+                          )}
+                          {Array.isArray(form.treatmentItems) && form.treatmentItems.length > 0 && (
+                            <span className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-full shrink-0">
+                              {form.treatmentItems.length} procedure{form.treatmentItems.length > 1 ? 's' : ''}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {sectionKey === 'signature' && (
+                        <span className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-full shrink-0 truncate max-w-[260px]">
+                          {form.selectedDoctorName || 'Dr. Vipeen Raut'} • {form.includeSignature ? 'With Signature' : 'Without Sign'}
                         </span>
                       )}
                     </div>
@@ -590,12 +631,26 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setIsDrawingBoardOpen(true);
+                          setSectionOpen(true);
                         }}
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-emerald-800 bg-emerald-50/80 border border-emerald-300/80 hover:bg-emerald-100 transition cursor-pointer"
                       >
-                        <PenTool className="w-3.5 h-3.5 text-emerald-700" />
-                        <span>Open Drawing Board</span>
+                        {sectionKey === 'drawing_board' ? (
+                          <>
+                            <PenTool className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Open Drawing Board</span>
+                          </>
+                        ) : sectionKey === 'procedure' ? (
+                          <>
+                            <Layers className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Open Procedure Done</span>
+                          </>
+                        ) : (
+                          <>
+                            <FileCheck className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Open Sign Section</span>
+                          </>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -653,10 +708,10 @@ export default function PrescriptionSectionsContainer({ form }: PrescriptionSect
                             )}
                           </div>
 
-                          {sectionKey === 'drawing_board' && (
+                          {isCollapsible && (
                             <button
                               type="button"
-                              onClick={() => setIsDrawingBoardOpen(false)}
+                              onClick={() => setSectionOpen(false)}
                               className="flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition cursor-pointer"
                             >
                               <ChevronUp className="w-4 h-4 text-slate-400 hover:text-slate-600" />

@@ -238,6 +238,10 @@ export function usePrescriptionForm() {
 
   // Live doctor fee settings from Convex (synced with /admin/settings)
   const liveDoctors = useQuery(api.doctors.list, {});
+  const liveDoctorsRef = useRef<any[]>(liveDoctors || []);
+  useEffect(() => {
+    if (liveDoctors) liveDoctorsRef.current = liveDoctors;
+  }, [liveDoctors]);
 
   // Print Modal with section checkboxes and live preview
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -246,6 +250,7 @@ export function usePrescriptionForm() {
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
   const [emailModalCustomData, setEmailModalCustomData] = useState<PrescriptionEmailModalData | null>(null);
   const [emailSuccessPrompt, setEmailSuccessPrompt] = useState(false);
+  const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
 
   // Active top navigation tab ('1st Visit' vs 'Repeat Patient' vs 'View Past')
   const [activeTab, setActiveTab] = useState<'1st Visit' | 'Repeat Patient' | 'View Past'>('1st Visit');
@@ -313,8 +318,7 @@ export function usePrescriptionForm() {
       try {
         const p = new URLSearchParams(window.location.search);
         const qDoc = p.get('doctorName') || p.get('doctor') || p.get('doc') || localStorage.getItem('cortex_active_doctor') || 'Dr. Vipeen Raut';
-        const isGynae = qDoc.toLowerCase().includes('shilpa') || qDoc.toLowerCase().includes('shillpa');
-        return isGynae ? 200 : 400;
+        return resolveDoctorFeeConfig(qDoc).firstVisit;
       } catch {}
     }
     return 400;
@@ -811,6 +815,7 @@ export function usePrescriptionForm() {
     showTemplateToast('Prescription saved to draft!');
   }, [
     formData,
+    prescriptionId,
     patientReferenceNumber,
     selectedDoctorName,
     isNewPatient,
@@ -1031,6 +1036,7 @@ export function usePrescriptionForm() {
     return () => clearTimeout(timer);
   }, [
     formData,
+    prescriptionId,
     patientReferenceNumber,
     selectedDoctorName,
     isNewPatient,
@@ -1312,7 +1318,8 @@ export function usePrescriptionForm() {
       }
 
       setIsNewPatient(false);
-      setConsultationCharge(200);
+      const feeConfig = resolveDoctorFeeConfig(pastRx.doctor_name || selectedDoctorName, liveDoctorsRef.current);
+      setConsultationCharge(feeConfig.followupVisit);
 
       const visitDateStr = pastRx.prescription_date || 'past consultation';
       if (isGynaeAutoFill) {
@@ -2103,6 +2110,7 @@ export function usePrescriptionForm() {
     ].filter(Boolean).join(', ');
 
     return {
+      prescriptionId: prescriptionId || undefined,
       patientName: formData.patientName,
       phoneNumber: formData.phoneNumber,
       email: (formData as any).email || '',
@@ -2136,6 +2144,7 @@ export function usePrescriptionForm() {
     };
   }, [
     formData,
+    prescriptionId,
     patientReferenceNumber,
     selectedDoctorName,
     complaintsList,
@@ -2160,6 +2169,68 @@ export function usePrescriptionForm() {
     gestationalDays,
   ]);
 
+  const handleSendWhatsAppPrescription = async (
+    overridePhone?: string,
+    overridePrescriptionId?: string,
+    overrideMeta?: { patientName?: string; doctorName?: string; date?: string; diagnosis?: string }
+  ): Promise<{ success: boolean; error?: string }> => {
+    const rawPhone = (typeof overridePhone === 'string' ? overridePhone : formData.phoneNumber || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      const msg = 'Please enter a valid 10-digit patient WhatsApp number first.';
+      showTemplateToast(`Failed: ${msg}`);
+      return { success: false, error: msg };
+    }
+
+    setSendingWhatsApp(true);
+    try {
+      let rxId =
+        overridePrescriptionId && overridePrescriptionId !== 'undefined' && overridePrescriptionId !== 'null'
+          ? String(overridePrescriptionId)
+          : prescriptionId && prescriptionId !== 'undefined' && prescriptionId !== 'null'
+          ? String(prescriptionId)
+          : '';
+      if (!rxId) {
+        const saved = await savePrescriptionToDatabase({ skipWhatsApp: true });
+        rxId = saved?.id ? String(saved.id) : '';
+      }
+      if (!rxId) {
+        const msg = 'Could not save prescription before sending to WhatsApp.';
+        showTemplateToast(`Failed: ${msg}`);
+        return { success: false, error: msg };
+      }
+
+      const diagStr =
+        overrideMeta?.diagnosis ??
+        (formData.de ||
+          (diagnosesList && diagnosesList.length > 0
+            ? diagnosesList.map((d) => d.diagnosis).filter(Boolean).join(', ')
+            : ''));
+
+      const res = await sendPrescriptionOnWhatsApp({
+        phoneNumber: rawPhone,
+        patientName: overrideMeta?.patientName || formData.patientName || 'Patient',
+        prescriptionId: rxId,
+        doctorName: overrideMeta?.doctorName || selectedDoctorName || 'Dr. Vipeen Raut',
+        date: overrideMeta?.date || formData.date,
+        diagnosis: diagStr || undefined,
+      });
+
+      if (res.success) {
+        showTemplateToast(`Prescription sent on WhatsApp to ${rawPhone}!`);
+      } else {
+        showTemplateToast(`Failed: ${res.error || 'Could not send WhatsApp prescription.'}`);
+      }
+      return res;
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to send WhatsApp prescription';
+      showTemplateToast(`Failed: ${msg}`);
+      return { success: false, error: msg };
+    } finally {
+      setSendingWhatsApp(false);
+    }
+  };
+
   const handleOpenEmailModal = (targetVisit?: any) => {
     if (targetVisit) {
       const diagStr = Array.isArray(targetVisit.diagnoses)
@@ -2174,6 +2245,7 @@ export function usePrescriptionForm() {
       const adviceStr = [targetVisit.advice, targetVisit.procedure_advice].filter(Boolean).join('\n');
 
       setEmailModalCustomData({
+        prescriptionId: String(targetVisit.id || targetVisit._id || ''),
         patientName: targetVisit.patient_name || targetVisit.patientName || formData.patientName,
         phoneNumber: targetVisit.phone_number || targetVisit.phoneNumber || formData.phoneNumber,
         email: targetVisit.patient_email || targetVisit.email || (formData as any).email || '',
@@ -2488,8 +2560,8 @@ export function usePrescriptionForm() {
         if (qOpdId) setOpdVisitId(qOpdId);
         if (qDoctor) {
           setSelectedDoctorName(qDoctor);
-          const isGynae = qDoctor.toLowerCase().includes('shilpa') || qDoctor.toLowerCase().includes('shillpa');
-          setConsultationCharge(isGynae ? 200 : 400);
+          const feeConfig = resolveDoctorFeeConfig(qDoctor, liveDoctorsRef.current);
+          setConsultationCharge(feeConfig.firstVisit);
         }
 
         if (qId) {
@@ -2651,7 +2723,7 @@ export function usePrescriptionForm() {
           let patientRef = qReference;
           const hydrateFromPatient = (existingPatient: any) => {
             setIsNewPatient(false);
-            setConsultationCharge(200);
+            setConsultationCharge(resolveDoctorFeeConfig(qDoctor || selectedDoctorName, liveDoctorsRef.current).followupVisit);
             if (existingPatient.reference_number) {
               patientRef = existingPatient.reference_number;
               setPatientReferenceNumber(existingPatient.reference_number);
@@ -2694,7 +2766,9 @@ export function usePrescriptionForm() {
               setSelectedPastVisit(pastRxList[0]);
               setPreviousPrescription(pastRxList[0]);
               setIsNewPatient(false);
-              setConsultationCharge(200);
+              setConsultationCharge(
+                resolveDoctorFeeConfig(qDoctor || pastRxList[0]?.doctor_name || selectedDoctorName, liveDoctorsRef.current).followupVisit
+              );
 
               // Pre-fill latest past prescription into form with today's date in background
               handleLoadPastPrescription(pastRxList[0], true);
@@ -2747,6 +2821,7 @@ export function usePrescriptionForm() {
     // Doctors
     selectedDoctorName,
     availableDoctors,
+    liveDoctors,
     handleDoctorSelect,
     includeSignature,
     setIncludeSignature,
@@ -2913,6 +2988,8 @@ export function usePrescriptionForm() {
     emailSuccessPrompt,
     setEmailSuccessPrompt,
     handleOpenEmailModal,
+    handleSendWhatsAppPrescription,
+    sendingWhatsApp,
     getEmailModalData,
 
     // Actions & Handlers

@@ -26,6 +26,7 @@ import {
   Sparkles,
   Edit3,
   FileEdit,
+  MessageCircle,
 } from 'lucide-react';
 
 interface PrescriptionPastVisitsDashboardProps {
@@ -44,6 +45,7 @@ interface PrescriptionPastVisitsDashboardProps {
   handleDoctorSelect?: (name: string) => void;
   availableDoctors?: { id?: string; _id?: string; name: string }[];
   onOpenEmailModal?: (visit?: any) => void;
+  onSendWhatsApp?: (visit?: any) => void;
   onPrintPastVisit?: (visit: any) => void;
   onOpenDraftModal?: () => void;
   hasDraft?: boolean;
@@ -99,6 +101,7 @@ export default function PrescriptionPastVisitsDashboard({
   handleDoctorSelect,
   availableDoctors = [],
   onOpenEmailModal,
+  onSendWhatsApp,
   onPrintPastVisit,
   onOpenDraftModal,
   hasDraft = false,
@@ -477,6 +480,19 @@ export default function PrescriptionPastVisitsDashboard({
               <Mail className="w-3.5 h-3.5 text-slate-500" />
               <span>Email</span>
             </button>
+            {onSendWhatsApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeVisit) onSendWhatsApp(activeVisit);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition shadow-2xs cursor-pointer"
+                title="Send this past prescription on WhatsApp"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-[#128C7E]" />
+                <span>WhatsApp</span>
+              </button>
+            )}
           </div>
         </div>
 
