@@ -13,31 +13,38 @@ export async function autoRecordMedicineStock(
 ): Promise<void> {
   if (!medicines || medicines.length === 0) return;
   try {
-    const salePromises = medicines
-      .filter((med) => med.name && med.name.trim())
-      .map(async (med) => {
-        try {
-          const detail = medicineOptions.find(
-            (m) => m.name.toLowerCase() === med.name.toLowerCase()
-          );
-          if (!detail || !detail.id) return;
-          if (detail.quantity !== undefined && detail.quantity !== null && detail.quantity > 0) {
-            const quantity =
-              med.quantity && med.quantity > 0
-                ? med.quantity
-                : (() => {
-                    const match = (med.dosage || '').toString().match(/[\d.]+/);
-                    return match ? parseFloat(match[0]) : 1;
-                  })();
-            if (quantity > 0) {
-              await deductMedicineStock([{ name: detail.name, quantity }]);
-            }
+    const quantitiesByName = new Map<string, { name: string; quantity: number }>();
+
+    for (const med of medicines) {
+      if (!med.name || !med.name.trim()) continue;
+      const detail = medicineOptions.find(
+        (m) => m.name.toLowerCase() === med.name.toLowerCase()
+      );
+      if (!detail || !detail.id) continue;
+      if (detail.quantity !== undefined && detail.quantity !== null && detail.quantity > 0) {
+        const quantity =
+          med.quantity && med.quantity > 0
+            ? med.quantity
+            : (() => {
+                const match = (med.dosage || '').toString().match(/[\d.]+/);
+                return match ? parseFloat(match[0]) : 1;
+              })();
+        if (quantity > 0) {
+          const key = detail.name.trim().toLowerCase();
+          const existing = quantitiesByName.get(key);
+          if (existing) {
+            existing.quantity += quantity;
+          } else {
+            quantitiesByName.set(key, { name: detail.name, quantity });
           }
-        } catch (err) {
-          console.warn(`Stock deduction skipped for ${med.name}:`, err);
         }
-      });
-    await Promise.allSettled(salePromises);
+      }
+    }
+
+    const itemsToDeduct = Array.from(quantitiesByName.values());
+    if (itemsToDeduct.length > 0) {
+      await deductMedicineStock(itemsToDeduct);
+    }
   } catch (err) {
     console.error('Error during medicine sales recording:', err);
   }

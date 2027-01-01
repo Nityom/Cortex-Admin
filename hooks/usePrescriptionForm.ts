@@ -1981,7 +1981,13 @@ export function usePrescriptionForm() {
           doctorName: selectedDoctorName || 'Dr. Vipeen Raut',
           date: formData.date,
           diagnosis: allDiagnoses,
-        }).catch((err) => console.warn('Could not send prescription WhatsApp link:', err));
+        })
+          .then((res) => {
+            if (!res?.success) {
+              console.warn('Could not send prescription WhatsApp link:', res?.error);
+            }
+          })
+          .catch((err) => console.warn('Could not send prescription WhatsApp link:', err));
       }
 
       if (!options.skipOperationalSideEffects) {
