@@ -12,6 +12,9 @@ interface MedicineSearchInputProps {
   placeholder?: string;
   className?: string;
   index: number;
+  autoFocus?: boolean;
+  onEscape?: () => void;
+  onEnterKey?: (val: string) => void;
 }
 
 export default function MedicineSearchInput({
@@ -21,6 +24,9 @@ export default function MedicineSearchInput({
   options,
   placeholder = 'Type medicine name to search...',
   className = '',
+  autoFocus = false,
+  onEscape,
+  onEnterKey,
 }: MedicineSearchInputProps) {
   const searchTerm = value || '';
   const [debouncedQuery, setDebouncedQuery] = useState(value || '');
@@ -143,9 +149,11 @@ export default function MedicineSearchInput({
         handleSelect(filteredOptions[highlightedIndex]);
       } else {
         setIsOpen(false);
+        if (onEnterKey) onEnterKey(searchTerm);
       }
     } else if (e.key === 'Escape') {
       setIsOpen(false);
+      if (onEscape) onEscape();
     }
   };
 
@@ -165,6 +173,7 @@ export default function MedicineSearchInput({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           autoComplete="off"
+          autoFocus={autoFocus}
           className="w-full pl-9 pr-8 p-2.5 border border-gray-300 rounded-lg text-base text-gray-900 bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition placeholder:text-gray-400"
         />
 

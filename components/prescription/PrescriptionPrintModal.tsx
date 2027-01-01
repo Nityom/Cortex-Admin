@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   FileText,
   Mail,
+  MessageCircle,
 } from 'lucide-react';
 import PrescriptionLivePreview from './PrescriptionLivePreview';
 
@@ -320,11 +321,25 @@ export default function PrescriptionPrintModal({
                       onClose();
                       form.handleOpenEmailModal();
                     }}
-                    className="py-2.5 px-3.5 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white font-bold rounded-xl text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    className="py-2.5 px-3 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white font-bold rounded-xl text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                     title="Send prescription via email to patient"
                   >
                     <Mail className="w-4 h-4" />
                     <span>Email Rx</span>
+                  </button>
+                )}
+                {form?.handleSendWhatsAppPrescription && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      void form.handleSendWhatsAppPrescription();
+                    }}
+                    className="py-2.5 px-3 bg-[#128C7E] hover:bg-[#0e7266] active:scale-[0.99] text-white font-bold rounded-xl text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    title="Send prescription via WhatsApp to patient"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>WhatsApp</span>
                   </button>
                 )}
               </div>

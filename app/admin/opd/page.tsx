@@ -30,10 +30,10 @@ import {
   Trash2,
   Info,
 } from "lucide-react";
-import { useQuery, useMutation } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { useQuery, useMutation } from "@/lib/backend/react";
+import { api } from "@/lib/backend/api";
 import { hospitalConfig } from "@/config/hospital";
-import { createPatient, getOrCreatePatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
+import { createPatient, updatePatient, getOrCreatePatient, getPatients, getPhoneRefMap, getPatientByPhoneNumber, getPatientById, getNextPatientReference } from "@/services/patients";
 import { Patient } from "@/types/patient";
 import { PatientSearchIndex } from "@/lib/patientSearchIndex";
 import PatientRegistrationForm, { type RegistrationValues } from "@/components/PatientRegistrationForm";
@@ -592,7 +592,7 @@ export default function OPDManagementPage() {
     const list = selectedApptDate === todayStr ? liveTodayAppointments : liveSelectedDateAppointments;
     if (!list) return [];
     return list
-      .filter((a) => a.date === selectedApptDate)
+      .filter((a) => a.date === selectedApptDate && a.status !== "CANCELLED")
       .filter((a) => {
         if (apptDoctorFilter === "All") return true;
         return (a.doctor_name || "").toLowerCase() === apptDoctorFilter.toLowerCase();
@@ -949,32 +949,52 @@ export default function OPDManagementPage() {
       let patientId: string | undefined;
 
       try {
-        const res = await createPatient({
-          name: formData.name.trim(),
-          age: Number(formData.age) || 0,
-          sex: effectiveSex,
-          phone_number: cleanPhone,
-          address: formData.address.trim() || undefined,
-          email: formData.email.trim() || undefined,
-          whatsapp_number: formData.whatsapp_number.trim() || undefined,
-        } as any);
-
-        patientId = res ? String(res) : undefined;
-        // Check if patient reference exists in database
-        if (existingPatientFound?.reference_number) {
-          uhid = existingPatientFound.reference_number.replace(/^CH/i, "CRX");
-        } else if (patientId) {
-          const pt = await getPatientById(patientId);
-          if (pt?.reference_number) {
-            uhid = pt.reference_number.replace(/^CH/i, "CRX");
+        if (existingPatientFound?.id && !String(existingPatientFound.id).startsWith("TMP-")) {
+          patientId = String(existingPatientFound.id);
+          uhid = (existingPatientFound.reference_number || "").replace(/^CH/i, "CRX");
+          const trimmedName = formData.name.trim();
+          const trimmedAge = Number(formData.age) || 0;
+          const trimmedAddr = formData.address.trim() || undefined;
+          if (
+            trimmedName !== existingPatientFound.name ||
+            (trimmedAge > 0 && trimmedAge !== Number(existingPatientFound.age)) ||
+            effectiveSex !== existingPatientFound.sex ||
+            cleanPhone !== existingPatientFound.phone_number ||
+            (trimmedAddr && trimmedAddr !== (existingPatientFound as any).address)
+          ) {
+            await updatePatient(patientId, {
+              name: trimmedName,
+              age: trimmedAge > 0 ? trimmedAge : existingPatientFound.age,
+              sex: effectiveSex,
+              phone_number: cleanPhone,
+              address: trimmedAddr ?? (existingPatientFound as any).address,
+            });
           }
-        }
-        if (!uhid) {
-          const pt = await getPatientByPhoneNumber(cleanPhone, formData.name.trim());
-          if (pt?.reference_number) {
-            uhid = pt.reference_number.replace(/^CH/i, "CRX");
-          } else {
-            uhid = await getNextPatientReference();
+        } else {
+          const res = await createPatient({
+            name: formData.name.trim(),
+            age: Number(formData.age) || 0,
+            sex: effectiveSex,
+            phone_number: cleanPhone,
+            address: formData.address.trim() || undefined,
+            email: formData.email.trim() || undefined,
+            whatsapp_number: formData.whatsapp_number.trim() || undefined,
+          } as any);
+
+          patientId = res ? String(res) : undefined;
+          if (patientId) {
+            const pt = await getPatientById(patientId);
+            if (pt?.reference_number) {
+              uhid = pt.reference_number.replace(/^CH/i, "CRX");
+            }
+          }
+          if (!uhid) {
+            const pt = await getPatientByPhoneNumber(cleanPhone, formData.name.trim());
+            if (pt?.reference_number) {
+              uhid = pt.reference_number.replace(/^CH/i, "CRX");
+            } else {
+              uhid = await getNextPatientReference();
+            }
           }
         }
       } catch (convexErr) {
@@ -1500,29 +1520,34 @@ export default function OPDManagementPage() {
     todayStr,
   ]);
 
-  // Auto-heal queue status in DB when prescription exists for today's visit
+  // Auto-heal queue status in DB when prescription exists for today's visit (must match identity & reference)
   useEffect(() => {
     if (selectedQueueDate !== todayStr || !queue || queue.length === 0) return;
+    const normTitle = (s: string) => s.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "").replace(/\s+/g, " ");
     for (const item of queue) {
       if (item.status === "Waiting" || item.status === "Ready") {
-        const uhidNorm = (item.uhid || "").trim().toUpperCase();
+        const uhidNorm = (item.uhid || "").trim().toUpperCase().replace(/^CH/i, "CRX");
         const phoneNorm = (item.phone || "").replace(/\D/g, "").slice(-10);
         const itemCleanName = (item.name || "").trim().toLowerCase();
         const queueItemDate = getItemLocalDate(item.registeredAt) || todayStr;
+        const isCompatibleCandidate = (candidate: any) => {
+          if (!candidate) return false;
+          const cDate = candidate.prescription_date || (candidate.created_at ? String(candidate.created_at).split("T")[0] : "");
+          if (cDate !== queueItemDate) return false;
+          const cRef = (candidate.reference_number || "").trim().toUpperCase().replace(/^CH/i, "CRX");
+          if (uhidNorm && cRef && uhidNorm !== cRef) return false;
+          if (candidate.patient_name && item.name && normTitle(candidate.patient_name) !== normTitle(item.name)) return false;
+          return true;
+        };
         let linked = item.id ? prescriptionByVisitId.get(item.id) : undefined;
+        if (!isCompatibleCandidate(linked)) linked = undefined;
         if (!linked && uhidNorm) {
           const candidate = prescriptionByUhid.get(uhidNorm);
-          if (candidate) {
-            const cDate = candidate.prescription_date || (candidate.created_at ? String(candidate.created_at).split("T")[0] : "");
-            if (cDate === queueItemDate) linked = candidate;
-          }
+          if (isCompatibleCandidate(candidate)) linked = candidate;
         }
         if (!linked && phoneNorm) {
           const candidate = prescriptionByPhone.get(`${phoneNorm}_${itemCleanName}`) || prescriptionByPhone.get(phoneNorm);
-          if (candidate) {
-            const cDate = candidate.prescription_date || (candidate.created_at ? String(candidate.created_at).split("T")[0] : "");
-            if (cDate === queueItemDate) linked = candidate;
-          }
+          if (isCompatibleCandidate(candidate)) linked = candidate;
         }
         if (linked) {
           updateOpdQueueStatusMutation({ queue_id: item.id, status: "Completed" }).catch(() => {});
@@ -1633,7 +1658,6 @@ export default function OPDManagementPage() {
               ["queue", <Clock key="queue" className="h-4 w-4 shrink-0" />, `OPD queue${todayQueueCount ? ` · ${todayQueueCount}` : ""}`],
               ["waitingQueue", <Clock key="waitingQueue" className="h-4 w-4 shrink-0 text-amber-600" />, `Waiting queue${waitingQueueCount ? ` · ${waitingQueueCount}` : ""}`],
               ["billingQueue", <Receipt key="billingQueue" className="h-4 w-4 shrink-0" />, `Billing queue${todayQueueSummary.completed ? ` · ${todayQueueSummary.completed}` : ""}`],
-              ["appointments", <Calendar key="appointments" className="h-4 w-4 shrink-0" />, `Appointments${todayAppointments.length ? ` · ${todayAppointments.length}` : ""}`],
               ["directory", <Users key="directory" className="h-4 w-4 shrink-0" />, "Patient directory"],
             ] as const).map(([tab, icon, label]) => (
               <button key={tab} onClick={() => setActiveTab(tab)} className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-t-lg px-3 py-2.5 text-sm font-semibold transition whitespace-nowrap ${activeTab === tab ? "text-emerald-800" : "text-slate-500 hover:text-slate-800"}`}>
@@ -1883,7 +1907,9 @@ export default function OPDManagementPage() {
                       const queueItemDate = getItemLocalDate(item.registeredAt) || todayStr;
 
                       let linkedRx = item.id ? prescriptionByVisitId.get(item.id) : undefined;
-                      if (linkedRx && !isNameCompatible(linkedRx.patient_name)) {
+                      const linkedRxRef = (linkedRx?.reference_number || "").trim().toUpperCase().replace(/^CH/, "CRX");
+                      const itemUhidNorm = uhidNorm.replace(/^CH/, "CRX");
+                      if (linkedRx && (!isNameCompatible(linkedRx.patient_name) || (linkedRxRef && itemUhidNorm && linkedRxRef !== itemUhidNorm))) {
                         linkedRx = undefined;
                       }
 
@@ -2293,7 +2319,7 @@ export default function OPDManagementPage() {
         </div>
       )}
 
-      {registrationOpen && <div role="dialog" aria-modal="true" aria-label={registrationMode === "walkin" ? "Register patient" : "Book appointment"} className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(15,23,42,0.5)] p-3 sm:p-5"><div className="max-h-[95vh] w-full max-w-3xl overflow-y-auto"><PatientRegistrationForm key={registrationMode} mode={registrationMode} patients={directoryPatients} initialPatient={registrationPatient} initialDoctor={selectedDoctorFilter} onCancel={() => setRegistrationOpen(false)} onWalkIn={async (values, patient) => { await handleRegisterPatient(values, patient); setRegistrationOpen(false); }} onBooked={() => { setSuccessNotification("Appointment booked successfully."); setRegistrationOpen(false); setActiveTab("appointments"); }} /></div></div>}
+      {registrationOpen && <div role="dialog" aria-modal="true" aria-label={registrationMode === "walkin" ? "Register patient" : "Book appointment"} className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(15,23,42,0.5)] p-3 sm:p-5"><div className="max-h-[95vh] w-full max-w-3xl overflow-y-auto"><PatientRegistrationForm key={registrationMode} mode={registrationMode} patients={directoryPatients} initialPatient={registrationPatient} initialDoctor={selectedDoctorFilter} onCancel={() => setRegistrationOpen(false)} onWalkIn={async (values, patient) => { await handleRegisterPatient(values, patient); setRegistrationOpen(false); }} onBooked={() => { setSuccessNotification("Appointment booked successfully."); setRegistrationOpen(false); setActiveTab("queue"); }} /></div></div>}
 
       {/* TAB 3: PATIENT DIRECTORY */}
       {activeTab === "directory" && (

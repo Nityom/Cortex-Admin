@@ -1,6 +1,6 @@
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 import { InvestigationRecord } from "@/types/registers";
 
 const convex = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL || "");

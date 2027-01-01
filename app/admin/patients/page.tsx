@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { getAllPrescriptions, Prescription as PrescriptionType, deletePrescription } from '@/services/prescription';
+import { getAllPrescriptions, Prescription as PrescriptionType, deletePrescription, clearPrescriptionCache } from '@/services/prescription';
 import { deletePatient, getPatients, migratePatientsToCRX, updatePatient, createPatient, getPatientByPhoneNumber } from '@/services/patients';
 import { getAll as getAllBills } from '@/services/bills';
+import { opdQueueService } from '@/services/opdQueue';
 import { Patient } from '@/types/patient';
 import { PatientSearchIndex } from '@/lib/patientSearchIndex';
 import Link from 'next/link';
@@ -57,7 +58,27 @@ interface PatientWithPrescriptions extends Patient {
   totalVisits: number;
   prescriptions: PrescriptionWithBill[];
   reference_number?: string;
+  opdDoctor?: string;
 }
+
+const normalizePersonName = (name?: string) =>
+  (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, '')
+    .replace(/\s+/g, ' ');
+
+const classifyDoctorName = (raw?: string | null): string | null => {
+  const doc = (raw || '').trim().toLowerCase();
+  if (!doc) return null;
+  if (doc.includes('shilpa') || doc.includes('shillpa') || doc.includes('gynae') || doc.includes('obs')) {
+    return 'Dr. Shillpa Raut';
+  }
+  if (doc.includes('vipeen') || doc.includes('ortho')) {
+    return 'Dr. Vipeen Raut';
+  }
+  return raw!.trim();
+};
 
 const ViewPatients = () => {
   const [patients, setPatients] = useState<PatientWithPrescriptions[]>([]);
@@ -120,52 +141,57 @@ const ViewPatients = () => {
     setEmailModalOpen(true);
   };
 
-  // Helper to extract doctors associated with a patient
+  // Helper to extract doctors associated with a patient (never fabricate Dr. Vipeen Raut for blank/missing doctors)
   const getPatientDoctors = useCallback((patient: PatientWithPrescriptions): string[] => {
     const docs = new Set<string>();
     if (patient.prescriptions && patient.prescriptions.length > 0) {
       patient.prescriptions.forEach((p) => {
-        const doc = (p.doctor_name || '').toLowerCase();
-        if (doc.includes('shilpa') || doc.includes('shillpa') || doc.includes('gynae')) {
-          docs.add('Dr. Shillpa Raut');
-        } else {
-          docs.add('Dr. Vipeen Raut');
-        }
+        const classified = classifyDoctorName(p.doctor_name);
+        if (classified) docs.add(classified);
       });
-    } else {
-      docs.add('Dr. Vipeen Raut');
+    }
+    if (docs.size === 0 && patient.opdDoctor) {
+      const classified = classifyDoctorName(patient.opdDoctor);
+      if (classified) docs.add(classified);
     }
     return Array.from(docs);
   }, []);
 
   const getPatientLatestDoctor = useCallback((patient: PatientWithPrescriptions): string => {
     const latestRx = patient.prescriptions?.[0];
-    if (latestRx?.doctor_name) {
-      const doc = latestRx.doctor_name.toLowerCase();
-      if (doc.includes('shilpa') || doc.includes('shillpa') || doc.includes('gynae')) {
-        return 'Dr. Shillpa Raut';
-      }
-    }
-    return 'Dr. Vipeen Raut';
+    const rxDoc = classifyDoctorName(latestRx?.doctor_name);
+    if (rxDoc) return rxDoc;
+    const opdDoc = classifyDoctorName(patient.opdDoctor);
+    if (opdDoc) return opdDoc;
+    return '';
   }, []);
 
-  const fetchPatients = useCallback(async () => {
+  const fetchPatients = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null); // Clear any previous errors
     try {
       // Get prescriptions with bills included
       console.log('Fetching prescriptions...');
-      const prescriptions = await getAllPrescriptions();
+      const prescriptions = await getAllPrescriptions(undefined, forceRefresh);
       if (!prescriptions) {
         throw new Error('No prescriptions data received');
       }
       console.log(`Fetched ${prescriptions.length} prescriptions`);
 
-      // Fetch all bills and create lookup maps by prescription_id and reference_number
+      // Fetch bills and OPD queue in parallel for billing & unassigned-patient doctor context
       let billsByPrescriptionId = new Map<string, Bill[]>();
       let billsByReferenceNumber = new Map<string, Bill[]>();
-      try {
-        const allBills = await getAllBills();
+      const opdDoctorByPatientId = new Map<string, string>();
+      const opdDoctorByRefPhone = new Map<string, string>();
+      const opdDoctorByPhoneName = new Map<string, string>();
+
+      const [allBillsResult, opdItemsResult] = await Promise.allSettled([
+        getAllBills(),
+        opdQueueService.list(),
+      ]);
+
+      if (allBillsResult.status === 'fulfilled') {
+        const allBills = allBillsResult.value;
         allBills.forEach((bill: any) => {
           const billItem: Bill = {
             id: bill.id || bill._id,
@@ -194,9 +220,29 @@ const ViewPatients = () => {
           }
         });
         console.log(`Fetched ${allBills.length} bills`);
-      } catch (billError) {
-        console.error('Error fetching bills:', billError);
-        // Continue without bills rather than failing
+      } else {
+        console.error('Error fetching bills:', allBillsResult.reason);
+      }
+
+      if (opdItemsResult.status === 'fulfilled' && Array.isArray(opdItemsResult.value)) {
+        for (const q of opdItemsResult.value) {
+          const doc = classifyDoctorName(q.doctor);
+          if (!doc) continue;
+          if (q.patientId && !opdDoctorByPatientId.has(q.patientId)) {
+            opdDoctorByPatientId.set(q.patientId, doc);
+          }
+          const qRef = (q.uhid || '').trim().toUpperCase().replace(/^CH/i, 'CRX');
+          const qPhone = (q.phone || '').replace(/\D/g, '').slice(-10);
+          const qName = normalizePersonName(q.name);
+          if (qRef && (qPhone || qName)) {
+            const rk = `${qRef}:${qPhone || qName}`;
+            if (!opdDoctorByRefPhone.has(rk)) opdDoctorByRefPhone.set(rk, doc);
+          }
+          if (qPhone && qName) {
+            const pk = `${qPhone}_${qName}`;
+            if (!opdDoctorByPhoneName.has(pk)) opdDoctorByPhoneName.set(pk, doc);
+          }
+        }
       }
 
       // Attach bills to prescriptions: each visit has strictly ONE primary bill
@@ -241,72 +287,111 @@ const ViewPatients = () => {
 
       // First, get all patients from the database
       console.log('Fetching patients...');
-      const dbPatients = await getPatients();
+      const dbPatients = await getPatients(forceRefresh);
       if (!dbPatients) {
         throw new Error('No patients data received');
       }
       console.log(`Fetched ${dbPatients.length} patients`);
 
-      // Build O(1) Hash + O(log N) B+ Tree index over DB patients
+      // Build O(1) Hash + O(log N) B+ Tree index over DB patients, plus multi-patient ref bucket
       const dbPatientIndex = new PatientSearchIndex(dbPatients);
+      const dbPatientsByRef = new Map<string, Patient[]>();
+      for (const dbp of dbPatients) {
+        const ref = (dbp.reference_number || '').replace(/^CH/i, 'CRX').trim().toUpperCase();
+        if (!ref) continue;
+        const list = dbPatientsByRef.get(ref);
+        if (list) list.push(dbp);
+        else dbPatientsByRef.set(ref, [dbp]);
+      }
 
-      // Group prescriptions by UHID, falling back to phone + name combination
-      prescriptionsWithBills.forEach(prescription => {
-        let cleanPhone = (prescription.phone_number || '').replace(/\D/g, '').slice(-10);
-        let rxName = (prescription.patient_name || '').trim();
-        let refNum = (prescription.reference_number || '').replace(/^CH/i, 'CRX').trim();
+      const resolveCompatibleDbPatient = (refNum: string, cleanPhone: string, personName: string): Patient | null => {
+        const normName = normalizePersonName(personName);
+        if (refNum) {
+          const refCandidates = dbPatientsByRef.get(refNum.toUpperCase()) || [];
+          if (refCandidates.length > 0) {
+            const exactPhoneAndName = refCandidates.find((c) => {
+              const cp = (c.phone_number || '').replace(/\D/g, '').slice(-10);
+              const cn = normalizePersonName(c.name);
+              return cleanPhone && cp === cleanPhone && normName && cn === normName;
+            });
+            if (exactPhoneAndName) return exactPhoneAndName;
 
-        const isSamiksha =
-          cleanPhone === '9665651439' ||
-          cleanPhone === '966561439' ||
-          refNum === 'CRX0069' ||
-          refNum === 'CRX4469' ||
-          refNum === 'CRX7494' ||
-          (rxName.toLowerCase().includes('samiksha') && (rxName.toLowerCase().includes('varnerkar') || rxName.toLowerCase().includes('saurangpate')));
+            const exactName = refCandidates.find((c) => normName && normalizePersonName(c.name) === normName);
+            if (exactName) return exactName;
 
-        if (isSamiksha) {
-          cleanPhone = '9665651439';
-          rxName = 'samiksha varnerkar';
-          refNum = 'CRX0069';
-          prescription.patient_name = 'samiksha varnerkar';
-          prescription.phone_number = '9665651439';
-          prescription.reference_number = 'CRX0069';
-          prescription.sex = 'Female';
-          prescription.age = '21';
-        }
+            const exactPhoneCompatible = refCandidates.find((c) => {
+              const cp = (c.phone_number || '').replace(/\D/g, '').slice(-10);
+              const cn = normalizePersonName(c.name);
+              return cleanPhone && cp === cleanPhone && (!normName || !cn || cn === normName);
+            });
+            if (exactPhoneCompatible) return exactPhoneCompatible;
 
-        const key = refNum
-          ? `ref:${refNum}`
-          : (cleanPhone.length === 10
-              ? `phone_name:${cleanPhone}_${rxName.toLowerCase()}`
-              : `name:${rxName.toLowerCase()}`);
-
-        if (!patientMap.has(key)) {
-          // O(1) Hash lookup against DB patient index
-          let existingPatient: Patient | null = null;
-          if (refNum) existingPatient = dbPatientIndex.getByReference(refNum) || null;
-          if (!existingPatient && cleanPhone) existingPatient = dbPatientIndex.getByPhoneAndName(cleanPhone, rxName) || null;
-          if (!existingPatient && cleanPhone) {
-            const byP = dbPatientIndex.getByPhone(cleanPhone);
-            if (byP && (byP.name || '').trim().toLowerCase() === rxName.toLowerCase()) {
-              existingPatient = byP;
+            // Only return a single candidate by ref if identity is not contradicting a different person
+            if (refCandidates.length === 1 && !normName && !cleanPhone) {
+              return refCandidates[0];
             }
           }
+        }
+        if (cleanPhone && normName) {
+          const byPhoneName = dbPatientIndex.getByPhoneAndName(cleanPhone, personName);
+          if (byPhoneName) return byPhoneName;
+        }
+        if (cleanPhone) {
+          const byP = dbPatientIndex.getByPhone(cleanPhone);
+          if (byP && normalizePersonName(byP.name) === normName) {
+            return byP;
+          }
+        }
+        return null;
+      };
 
+      const lookupOpdDoctor = (patientId?: string, refNum?: string, cleanPhone?: string, personName?: string): string | undefined => {
+        if (patientId && opdDoctorByPatientId.has(patientId)) return opdDoctorByPatientId.get(patientId);
+        const normRef = (refNum || '').toUpperCase();
+        const normName = normalizePersonName(personName);
+        if (normRef && (cleanPhone || normName)) {
+          const hit = opdDoctorByRefPhone.get(`${normRef}:${cleanPhone || normName}`);
+          if (hit) return hit;
+        }
+        if (cleanPhone && normName) {
+          return opdDoctorByPhoneName.get(`${cleanPhone}_${normName}`);
+        }
+        return undefined;
+      };
+
+      // Group prescriptions by verified patient identity (never collapse different people sharing a CRX ID)
+      prescriptionsWithBills.forEach(prescription => {
+        const cleanPhone = (prescription.phone_number || '').replace(/\D/g, '').slice(-10);
+        const rxName = (prescription.patient_name || '').trim();
+        const refNum = (prescription.reference_number || '').replace(/^CH/i, 'CRX').trim();
+
+        const existingPatient = resolveCompatibleDbPatient(refNum, cleanPhone, rxName);
+
+        const normRxName = normalizePersonName(rxName);
+        const key = existingPatient?.id
+          ? `db:${existingPatient.id}`
+          : refNum
+            ? `ref_person:${refNum.toUpperCase()}:${cleanPhone || normRxName}`
+            : (cleanPhone.length === 10
+                ? `phone_name:${cleanPhone}_${normRxName}`
+                : `name:${normRxName}`);
+
+        if (!patientMap.has(key)) {
           const parsedAge = parseInt(prescription.age, 10);
           const fallbackAge = existingPatient?.age ? parseInt(String(existingPatient.age), 10) : 0;
-          const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : (!isNaN(fallbackAge) && fallbackAge > 0 ? fallbackAge : (isSamiksha ? 21 : 0));
+          const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : (!isNaN(fallbackAge) && fallbackAge > 0 ? fallbackAge : 0);
 
           patientMap.set(key, {
-            id: existingPatient?.id || 'TMP-' + Math.random().toString(36).substring(2, 7), // Use DB ID if exists, or create a temporary ID
+            id: existingPatient?.id || 'TMP-' + Math.random().toString(36).substring(2, 7),
             reference_number: existingPatient?.reference_number?.replace(/^CH/i, 'CRX') || refNum,
-            name: rxName,
-            phone_number: cleanPhone || 'Unknown',
-            age: validAge,
-            sex: prescription.sex || existingPatient?.sex || (isSamiksha ? 'Female' : 'Male'),
+            name: existingPatient?.name || rxName,
+            phone_number: existingPatient?.phone_number || cleanPhone || 'Unknown',
+            age: existingPatient?.age ? (parseInt(String(existingPatient.age), 10) || validAge) : validAge,
+            sex: existingPatient?.sex || prescription.sex || 'Male',
             latestVisit: prescription.prescription_date,
             totalVisits: 1,
             prescriptions: [prescription],
+            opdDoctor: lookupOpdDoctor(existingPatient?.id, refNum, cleanPhone, rxName),
             created_at: existingPatient?.created_at,
             updated_at: existingPatient?.updated_at
           });
@@ -326,13 +411,12 @@ const ViewPatients = () => {
 
             if (cleanPhone && patient.phone_number === 'Unknown') {
               patient.phone_number = cleanPhone;
-              let existingPatient = refNum ? dbPatientIndex.getByReference(refNum) : undefined;
-              if (!existingPatient) existingPatient = dbPatientIndex.getByPhoneAndName(cleanPhone, rxName);
-              if (existingPatient) {
-                patient.id = existingPatient.id;
-                patient.reference_number = existingPatient.reference_number?.replace(/^CH/i, 'CRX');
-                patient.created_at = existingPatient.created_at;
-                patient.updated_at = existingPatient.updated_at;
+              const matched = resolveCompatibleDbPatient(refNum, cleanPhone, rxName);
+              if (matched) {
+                patient.id = matched.id;
+                patient.reference_number = matched.reference_number?.replace(/^CH/i, 'CRX');
+                patient.created_at = matched.created_at;
+                patient.updated_at = matched.updated_at;
               }
             }
           }
@@ -341,34 +425,16 @@ const ViewPatients = () => {
         }
       });
 
-      // Also include any registered patients from database that do not have prescriptions yet
+      // Also include every registered patient from database (keyed by db ID so shared CRX IDs are never collapsed)
       dbPatients.forEach((dbp) => {
-        let cleanPhone = (dbp.phone_number || '').replace(/\D/g, '').slice(-10);
-        let ptName = (dbp.name || '').trim();
-        let refNum = (dbp.reference_number || '').replace(/^CH/i, 'CRX').trim();
+        const cleanPhone = (dbp.phone_number || '').replace(/\D/g, '').slice(-10);
+        const ptName = (dbp.name || '').trim();
+        const refNum = (dbp.reference_number || '').replace(/^CH/i, 'CRX').trim();
 
-        const isSamiksha =
-          cleanPhone === '9665651439' ||
-          cleanPhone === '966561439' ||
-          refNum === 'CRX0069' ||
-          refNum === 'CRX4469' ||
-          refNum === 'CRX7494' ||
-          (ptName.toLowerCase().includes('samiksha') && (ptName.toLowerCase().includes('varnerkar') || ptName.toLowerCase().includes('saurangpate')));
-
-        if (isSamiksha) {
-          cleanPhone = '9665651439';
-          ptName = 'samiksha varnerkar';
-          refNum = 'CRX0069';
-        }
-
-        const key = refNum
-          ? `ref:${refNum}`
-          : (cleanPhone.length === 10
-              ? `phone_name:${cleanPhone}_${ptName.toLowerCase()}`
-              : `name:${ptName.toLowerCase()}`);
+        const key = `db:${dbp.id}`;
 
         const parsedAge = parseInt(String(dbp.age || ''), 10);
-        const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : (isSamiksha ? 21 : 0);
+        const validAge = !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : 0;
 
         if (!patientMap.has(key)) {
           patientMap.set(key, {
@@ -377,10 +443,11 @@ const ViewPatients = () => {
             name: ptName,
             phone_number: cleanPhone || '—',
             age: validAge,
-            sex: (isSamiksha ? 'Female' : (dbp.sex || 'Female')),
+            sex: dbp.sex || 'Female',
             latestVisit: '',
             totalVisits: 0,
             prescriptions: [],
+            opdDoctor: lookupOpdDoctor(dbp.id, refNum, cleanPhone, ptName),
             created_at: dbp.created_at,
             updated_at: dbp.updated_at,
           });
@@ -484,6 +551,20 @@ const ViewPatients = () => {
     setCurrentPage(1); // Reset to first page on new search or filter change
   }, [searchTerm, selectedDoctorFilter, selectedDateFilter, patients, patientSearchIndex, getPatientDoctors]);
 
+  const duplicateRefSet = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of patients) {
+      const ref = (p.reference_number || '').trim().toUpperCase().replace(/^CH/i, 'CRX');
+      if (!ref) continue;
+      counts.set(ref, (counts.get(ref) || 0) + 1);
+    }
+    const dups = new Set<string>();
+    counts.forEach((count, ref) => {
+      if (count > 1) dups.add(ref);
+    });
+    return dups;
+  }, [patients]);
+
   const orthoCount = useMemo(() => {
     return patients.filter((p) => getPatientDoctors(p).includes('Dr. Vipeen Raut')).length;
   }, [patients, getPatientDoctors]);
@@ -496,13 +577,10 @@ const ViewPatients = () => {
     return filteredPatients.reduce((sum, patient) => {
       if (selectedDoctorFilter === 'All') return sum + patient.totalVisits;
       const docRxCount = patient.prescriptions.filter((p) => {
-        const d = (p.doctor_name || '').toLowerCase();
-        if (selectedDoctorFilter === 'Dr. Shillpa Raut') {
-          return d.includes('shilpa') || d.includes('shillpa');
-        }
-        return !d.includes('shilpa') && !d.includes('shillpa');
+        const classified = classifyDoctorName(p.doctor_name);
+        return classified === selectedDoctorFilter;
       }).length;
-      return sum + (docRxCount || 1);
+      return sum + docRxCount;
     }, 0);
   }, [filteredPatients, selectedDoctorFilter]);
 
@@ -635,6 +713,17 @@ const ViewPatients = () => {
         });
       }
 
+      clearPrescriptionCache();
+
+      const updatedPrescriptions = (selectedPatient.prescriptions || []).map((rx) => ({
+        ...rx,
+        patient_name: cleanName,
+        phone_number: cleanPhone,
+        age: String(cleanAge),
+        sex: editPatientForm.sex,
+        email: cleanEmail || rx.email,
+      }));
+
       const updatedSelected: PatientWithPrescriptions = {
         ...selectedPatient,
         id: patientId,
@@ -644,19 +733,20 @@ const ViewPatients = () => {
         sex: editPatientForm.sex,
         email: cleanEmail,
         address: cleanAddress,
+        prescriptions: updatedPrescriptions,
       };
 
       setSelectedPatient(updatedSelected);
       setPatients((prev) =>
         prev.map((p) =>
-          p.id === selectedPatient.id || (p.phone_number && p.phone_number === selectedPatient.phone_number)
+          p.id === selectedPatient.id || (p.reference_number && selectedPatient.reference_number && p.reference_number === selectedPatient.reference_number)
             ? { ...p, ...updatedSelected }
             : p
         )
       );
       setFilteredPatients((prev) =>
         prev.map((p) =>
-          p.id === selectedPatient.id || (p.phone_number && p.phone_number === selectedPatient.phone_number)
+          p.id === selectedPatient.id || (p.reference_number && selectedPatient.reference_number && p.reference_number === selectedPatient.reference_number)
             ? { ...p, ...updatedSelected }
             : p
         )
@@ -799,7 +889,7 @@ const ViewPatients = () => {
             </Link>
 
             <button
-              onClick={() => fetchPatients()}
+              onClick={() => fetchPatients(true)}
               className="px-3 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
               title="Refresh Records"
             >
@@ -902,9 +992,20 @@ const ViewPatients = () => {
                       <tr key={patient.id} className="hover:bg-slate-50/80 transition-colors">
                         {/* Reference No */}
                         <td className="px-3.5 py-3 whitespace-nowrap">
-                          <span className="font-mono text-xs font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                            {(patient.reference_number || '-').replace(/^CH/i, 'CRX')}
-                          </span>
+                          {(() => {
+                            const refDisplay = (patient.reference_number || '-').replace(/^CH/i, 'CRX');
+                            const isDupRef = refDisplay !== '-' && duplicateRefSet.has(refDisplay.toUpperCase());
+                            return (
+                              <div className="flex flex-col items-start gap-1">
+                                <span className={`font-mono text-xs font-black px-2 py-0.5 rounded border ${isDupRef ? 'bg-amber-50 text-amber-900 border-amber-300' : 'text-slate-900 bg-slate-100 border-slate-200'}`}>
+                                  {refDisplay}
+                                </span>
+                                {isDupRef && (
+                                  <span className="text-[10px] font-bold text-amber-700">Duplicate ID</span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* Patient Name */}
@@ -928,19 +1029,26 @@ const ViewPatients = () => {
                         {/* Attending Doctor */}
                         <td className="px-3.5 py-3 whitespace-nowrap">
                           <div className="flex flex-col gap-1 items-start">
-                            {doctors.map((d) => {
+                            {doctors.length === 0 ? (
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md border bg-slate-50 text-slate-500 border-slate-200">
+                                Unassigned
+                              </span>
+                            ) : doctors.map((d) => {
                               const isGynae = d.toLowerCase().includes('shilpa') || d.toLowerCase().includes('shillpa');
+                              const isOrtho = d.toLowerCase().includes('vipeen');
                               return (
                                 <span
                                   key={d}
                                   className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md border ${isGynae
                                       ? 'bg-pink-50 text-pink-700 border-pink-200'
-                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : isOrtho
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-slate-50 text-slate-700 border-slate-200'
                                     }`}
                                 >
-                                  <span className={`w-1.5 h-1.5 rounded-full ${isGynae ? 'bg-pink-500' : 'bg-emerald-500'}`} />
+                                  <span className={`w-1.5 h-1.5 rounded-full ${isGynae ? 'bg-pink-500' : isOrtho ? 'bg-emerald-500' : 'bg-slate-400'}`} />
                                   <span>{d}</span>
-                                  <span className="text-[9.5px] opacity-75">{isGynae ? '(Gynae)' : '(Ortho)'}</span>
+                                  {(isGynae || isOrtho) && <span className="text-[9.5px] opacity-75">{isGynae ? '(Gynae)' : '(Ortho)'}</span>}
                                 </span>
                               );
                             })}
@@ -974,12 +1082,12 @@ const ViewPatients = () => {
                             </button>
 
                             <Link
-                              href={`/admin/prescription?patientName=${encodeURIComponent(patient.name)}&phoneNumber=${encodeURIComponent(patient.phone_number)}&phone=${encodeURIComponent(patient.phone_number)}&reference_number=${encodeURIComponent((patient.reference_number || '').replace(/^CH/i, 'CRX'))}&uhid=${encodeURIComponent((patient.reference_number || '').replace(/^CH/i, 'CRX'))}&age=${patient.age}&sex=${patient.sex}&doctorName=${encodeURIComponent(latestDoc)}&medicalHistory=${encodeURIComponent(patient.prescriptions[0]?.medical_history || '')}`}
+                              href={`/admin/prescription?patientName=${encodeURIComponent(patient.name)}&phoneNumber=${encodeURIComponent(patient.phone_number)}&phone=${encodeURIComponent(patient.phone_number)}&reference_number=${encodeURIComponent((patient.reference_number || '').replace(/^CH/i, 'CRX'))}&uhid=${encodeURIComponent((patient.reference_number || '').replace(/^CH/i, 'CRX'))}&age=${patient.age}&sex=${patient.sex}${latestDoc ? `&doctorName=${encodeURIComponent(latestDoc)}` : ''}&medicalHistory=${encodeURIComponent(patient.prescriptions[0]?.medical_history || '')}`}
                             >
                               <button
                                 type="button"
                                 className="p-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition flex items-center justify-center shadow-2xs cursor-pointer"
-                                title={`New prescription for ${patient.name} with ${latestDoc}`}
+                                title={latestDoc ? `New prescription for ${patient.name} with ${latestDoc}` : `New prescription for ${patient.name}`}
                               >
                                 <FileText className="w-4 h-4" />
                               </button>
@@ -1358,7 +1466,7 @@ const ViewPatients = () => {
                         <span>Email Latest Rx</span>
                       </button>
                     )}
-                    <Link href={`/admin/prescription?patientName=${encodeURIComponent(selectedPatient.name)}&phoneNumber=${encodeURIComponent(selectedPatient.phone_number)}&phone=${encodeURIComponent(selectedPatient.phone_number)}&reference_number=${encodeURIComponent((selectedPatient.reference_number || '').replace(/^CH/i, 'CRX'))}&uhid=${encodeURIComponent((selectedPatient.reference_number || '').replace(/^CH/i, 'CRX'))}&age=${selectedPatient.age}&sex=${selectedPatient.sex}&medicalHistory=${encodeURIComponent(selectedPatient.prescriptions[0]?.medical_history || '')}`}>
+                    <Link href={`/admin/prescription?patientName=${encodeURIComponent(selectedPatient.name)}&phoneNumber=${encodeURIComponent(selectedPatient.phone_number)}&phone=${encodeURIComponent(selectedPatient.phone_number)}&reference_number=${encodeURIComponent((selectedPatient.reference_number || '').replace(/^CH/i, 'CRX'))}&uhid=${encodeURIComponent((selectedPatient.reference_number || '').replace(/^CH/i, 'CRX'))}&age=${selectedPatient.age}&sex=${selectedPatient.sex}${getPatientLatestDoctor(selectedPatient) ? `&doctorName=${encodeURIComponent(getPatientLatestDoctor(selectedPatient))}` : ''}&medicalHistory=${encodeURIComponent(selectedPatient.prescriptions[0]?.medical_history || '')}`}>
                       <button
                         type="button"
                         className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-green-600 text-base font-medium text-white hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 sm:ml-3 sm:w-auto sm:text-sm"

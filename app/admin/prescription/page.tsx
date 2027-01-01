@@ -15,7 +15,7 @@ import {
   PrescriptionPastVisitsDashboard,
   PrescriptionDraftModal,
 } from '@/components/prescription';
-import { BookmarkPlus, Mail, Printer, X } from 'lucide-react';
+import { BookmarkPlus, Mail, MessageCircle, Printer, X } from 'lucide-react';
 
 export default function PrescriptionPage() {
   const form = usePrescriptionForm();
@@ -130,6 +130,19 @@ export default function PrescriptionPage() {
           handleDoctorSelect={form.handleDoctorSelect}
           availableDoctors={form.availableDoctors}
           onOpenEmailModal={form.handleOpenEmailModal}
+          onSendWhatsApp={(visit: any) => {
+            if (!visit) return;
+            void form.handleSendWhatsAppPrescription(
+              visit.phone_number || visit.phoneNumber || form.formData.phoneNumber,
+              String(visit.id || visit._id || ''),
+              {
+                patientName: visit.patient_name || visit.patientName || form.formData.patientName,
+                doctorName: visit.doctor_name || form.selectedDoctorName,
+                date: visit.prescription_date || visit.date || form.formData.date,
+                diagnosis: visit.diagnosis || visit.de,
+              }
+            );
+          }}
           onPrintPastVisit={form.handlePrintPastVisit}
           onOpenDraftModal={() => form.setIsDraftModalOpen(true)}
           hasDraft={!!form.currentDraft}
@@ -168,12 +181,17 @@ export default function PrescriptionPage() {
             isNewPatient={form.isNewPatient}
             setRepeatPatient={form.setRepeatPatient}
             consultationCharge={form.consultationCharge}
+            setConsultationCharge={form.setConsultationCharge}
+            applyConsultationCharge={form.applyConsultationCharge}
+            setApplyConsultationCharge={form.setApplyConsultationCharge}
             onOpenLoadTemplate={() => {
               form.refreshTemplates();
               form.setIsLoadTemplateModalOpen(true);
             }}
             onOpenSaveTemplate={openSaveTemplate}
             onOpenEmailModal={form.handleOpenEmailModal}
+            onSendWhatsApp={form.handleSendWhatsAppPrescription}
+            sendingWhatsApp={form.sendingWhatsApp}
             onOpenDraftModal={() => form.setIsDraftModalOpen(true)}
             hasDraft={!!form.currentDraft}
             showDraftBanner={form.showDraftBanner}
@@ -194,6 +212,15 @@ export default function PrescriptionPage() {
               >
                 <Mail aria-hidden="true" className="h-4 w-4 shrink-0" />
                 Email Rx
+              </button>
+              <button
+                type="button"
+                onClick={() => void form.handleSendWhatsAppPrescription()}
+                disabled={prescriptionBusy || form.sendingWhatsApp}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 sm:px-4 sm:text-sm"
+              >
+                <MessageCircle aria-hidden="true" className="h-4 w-4 shrink-0 text-[#128C7E]" />
+                {form.sendingWhatsApp ? 'Sending…' : 'WhatsApp Rx'}
               </button>
               <button
                 type="button"
@@ -319,9 +346,10 @@ export default function PrescriptionPage() {
         onClose={() => form.setIsEmailModalOpen(false)}
         data={form.emailModalCustomData || form.getEmailModalData()}
         onSuccess={() => form.showTemplateToast('Prescription successfully emailed via Hostinger!')}
+        onSendWhatsApp={form.handleSendWhatsAppPrescription}
       />
 
-      {/* 8. Post-Save Quick Email Prompt Banner */}
+      {/* 8. Post-Save Quick Email & WhatsApp Prompt Banner */}
       {form.emailSuccessPrompt && (
         <div className="fixed bottom-6 right-6 z-40 bg-white border border-emerald-200 rounded-2xl p-4 shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 duration-200">
           <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
@@ -329,7 +357,7 @@ export default function PrescriptionPage() {
           </div>
           <div className="text-xs">
             <div className="font-extrabold text-slate-900">Prescription Saved!</div>
-            <div className="text-slate-500 text-[11px]">Would you like to email this prescription to the patient?</div>
+            <div className="text-slate-500 text-[11px]">Send this prescription by Email or WhatsApp?</div>
           </div>
           <div className="flex items-center gap-1.5 ml-2">
             <button
@@ -341,6 +369,17 @@ export default function PrescriptionPage() {
               className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-sm cursor-pointer"
             >
               <span>Email Rx</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                form.setEmailSuccessPrompt(false);
+                void form.handleSendWhatsAppPrescription();
+              }}
+              className="px-3 py-1.5 bg-[#128C7E] hover:bg-[#0e7266] text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-sm cursor-pointer"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>WhatsApp Rx</span>
             </button>
             <button
               type="button"

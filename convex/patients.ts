@@ -14,6 +14,68 @@ const normalizePhoneForHash = (phone: string) => {
     return digits.length >= 10 ? digits.slice(-10) : digits;
 };
 
+const stripSalutationAndCollapse = (name: string) =>
+    name
+        .trim()
+        .toLowerCase()
+        .replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+const levenshteinDistance = (a: string, b: string): number => {
+    if (a === b) return 0;
+    const m = a.length;
+    const n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const dp = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+        let prev = dp[0];
+        dp[0] = i;
+        for (let j = 1; j <= n; j++) {
+            const temp = dp[j];
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+            prev = temp;
+        }
+    }
+    return dp[n];
+};
+
+/**
+ * Matches exact/substring names or 1-2 character surname typos on the same phone
+ * without merging distinct family members.
+ */
+export const isFuzzySamePersonName = (nameA?: string, nameB?: string): boolean => {
+    const normA = normalizeNameForHash(nameA || "");
+    const normB = normalizeNameForHash(nameB || "");
+    if (!normA || !normB) return false;
+    if (normA === normB) return true;
+    if (normA.length >= 4 && normB.length >= 4 && (normA.includes(normB) || normB.includes(normA))) {
+        return true;
+    }
+
+    const tokensA = stripSalutationAndCollapse(nameA || "").split(" ").filter(Boolean);
+    const tokensB = stripSalutationAndCollapse(nameB || "").split(" ").filter(Boolean);
+    if (tokensA.length >= 2 && tokensB.length >= 2) {
+        const firstA = tokensA[0];
+        const firstB = tokensB[0];
+        const firstMatches =
+            firstA === firstB ||
+            (Math.min(firstA.length, firstB.length) >= 5 && levenshteinDistance(firstA, firstB) <= 1);
+        if (firstMatches) {
+            const restA = tokensA.slice(1).join("");
+            const restB = tokensB.slice(1).join("");
+            if (restA === restB) return true;
+            if (Math.max(restA.length, restB.length) >= 5 && levenshteinDistance(restA, restB) <= 2) {
+                return true;
+            }
+        }
+    }
+    return false;
+};
+
 // Deterministic 64-bit (dual 32-bit FNV-1a) hash for O(log N) indexed identity lookups.
 const fnv1a64Hex = (input: string): string => {
     let h1 = 0x811c9dc5;
@@ -63,6 +125,23 @@ async function syncPatientSearch(ctx: MutationCtx, id: Id<"patients">, terms: st
     else await ctx.db.insert("patient_search", { patient_id: id, search_terms: terms });
 }
 
+async function findPatientByReferenceAlias(ctx: MutationCtx | any, ref: string) {
+    const norm = ref.trim().toUpperCase();
+    const aliases = norm.startsWith("CH")
+        ? [norm, `CRX${norm.slice(2)}`]
+        : norm.startsWith("CRX")
+            ? [norm, `CH${norm.slice(3)}`]
+            : [norm];
+    for (const alias of aliases) {
+        const match = await ctx.db
+            .query("patients")
+            .withIndex("by_reference", (q: any) => q.eq("reference_number", alias))
+            .first();
+        if (match) return match;
+    }
+    return null;
+}
+
 // Create a new patient
 export const create = mutation({
     args: {
@@ -75,16 +154,27 @@ export const create = mutation({
         whatsapp_number: v.optional(v.string()),
     },
     handler: async (ctx, args) => {
-        // Check if patient exists with this phone number AND matching name
+        // Check if patient exists with this phone number AND matching name (including minor spelling typos)
         const cleanName = args.name.trim().toLowerCase();
-        const candidates = await ctx.db
+        const phone10 = normalizePhoneForHash(args.phone_number);
+        const candidatesByExact = await ctx.db
             .query("patients")
             .withIndex("by_phone", (q) => q.eq("phone_number", args.phone_number))
             .collect();
+        const candidatesBy10 = phone10 && phone10 !== args.phone_number
+            ? await ctx.db.query("patients").withIndex("by_phone", (q) => q.eq("phone_number", phone10)).collect()
+            : [];
+        const seenCandIds = new Set<string>();
+        const candidates = [...candidatesByExact, ...candidatesBy10].filter((c) => {
+            const k = String(c._id);
+            if (seenCandIds.has(k)) return false;
+            seenCandIds.add(k);
+            return true;
+        });
 
-        const existingPatient = candidates.find(
-            (p) => p.name.trim().toLowerCase() === cleanName
-        );
+        const existingPatient =
+            candidates.find((p) => p.name.trim().toLowerCase() === cleanName) ||
+            candidates.find((p) => isFuzzySamePersonName(p.name, args.name));
 
         if (existingPatient) {
             const patches: Record<string, any> = {};
@@ -112,18 +202,17 @@ export const create = mutation({
             return existingPatient._id;
         }
 
-        // Use reference_counter to assign the next reference number efficiently without scanning the entire patients table
+        // Use reference_counter to assign the next reference number efficiently,
+        // and verify uniqueness against `by_reference` so existing IDs are never reused.
         let counter = await ctx.db
             .query("reference_counter")
             .withIndex("by_counter_id", (q) => q.eq("counter_id", 1))
             .first();
-        
+
         let nextNumber: number;
         if (counter && typeof counter.current_number === "number") {
             nextNumber = counter.current_number + 1;
-            await ctx.db.patch(counter._id, { current_number: nextNumber });
         } else {
-            // Counter not yet initialized: inspect only the most recent patients to find the highest number
             const recentPatients = await ctx.db.query("patients").order("desc").take(50);
             let maxExisting = 2; // Default starting reference
             for (const p of recentPatients) {
@@ -136,9 +225,18 @@ export const create = mutation({
                 }
             }
             nextNumber = maxExisting + 1;
+        }
+
+        while (await findPatientByReferenceAlias(ctx, `CRX${String(nextNumber).padStart(4, "0")}`)) {
+            nextNumber++;
+        }
+
+        if (counter) {
+            await ctx.db.patch(counter._id, { current_number: nextNumber });
+        } else {
             await ctx.db.insert("reference_counter", { counter_id: 1, current_number: nextNumber });
         }
-        const reference_number = `CRX${String(nextNumber).padStart(4, "0")}`;  
+        const reference_number = `CRX${String(nextNumber).padStart(4, "0")}`;
 
         const newPatientId = await ctx.db.insert("patients", {
             reference_number,
@@ -176,7 +274,10 @@ export const getNextReferenceNumber = query({
                 if (match) maxExisting = Math.max(maxExisting, Number.parseInt(match[0], 10));
             }
         }
-        const next = Math.max(maxExisting, counter?.current_number ?? 0) + 1;
+        let next = Math.max(maxExisting, counter?.current_number ?? 0) + 1;
+        while (await findPatientByReferenceAlias(ctx, `CRX${String(next).padStart(4, "0")}`)) {
+            next++;
+        }
         return `CRX${String(next).padStart(4, "0")}`;
     },
 });
@@ -302,11 +403,7 @@ export const getByPhoneAndName = query({
             .collect();
         if (candidates.length === 0) return null;
         if (!args.name || !args.name.trim()) return stripInternalPatientFields(candidates[0]);
-        const cleanName = normalizeNameForHash(args.name);
-        const match = candidates.find((p) => {
-            const pName = normalizeNameForHash(p.name);
-            return pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName);
-        }) || null;
+        const match = candidates.find((p) => isFuzzySamePersonName(p.name, args.name)) || null;
         return stripInternalPatientFields(match);
     },
 });
@@ -329,11 +426,7 @@ export const getByPhoneNumber = query({
             .collect();
         if (candidates.length === 0) return null;
         if (!args.name || !args.name.trim()) return stripInternalPatientFields(candidates[0]);
-        const cleanName = normalizeNameForHash(args.name);
-        const match = candidates.find((p) => {
-            const pName = normalizeNameForHash(p.name);
-            return pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName);
-        }) || candidates[0];
+        const match = candidates.find((p) => isFuzzySamePersonName(p.name, args.name)) || candidates[0];
         return stripInternalPatientFields(match);
     },
 });
@@ -612,6 +705,244 @@ export const search = query({
     },
 });
 
+export async function syncRelatedPatientRecords(
+    ctx: MutationCtx,
+    params: {
+        patientDoc?: any;
+        oldName?: string;
+        oldPhone?: string;
+        referenceNumber?: string;
+        name?: string;
+        phone_number?: string;
+        age?: string;
+        sex?: "Male" | "Female" | "Other";
+        address?: string;
+        email?: string;
+        syncAppointments?: boolean;
+    }
+) {
+    const refRaw = (params.referenceNumber || params.patientDoc?.reference_number || "").trim();
+    const refNorm = refRaw.toUpperCase().replace(/^CH/i, "CRX");
+    const refAliases = refNorm
+        ? Array.from(new Set([refRaw, refNorm, refNorm.replace(/^CRX/i, "CH")].filter(Boolean)))
+        : [];
+    const oldName = (params.oldName || params.patientDoc?.name || "").trim();
+    const oldPhoneRaw = (params.oldPhone || params.patientDoc?.phone_number || "").trim();
+    const oldPhone10 = normalizePhoneForHash(oldPhoneRaw);
+
+    const nextName = (params.name ?? params.patientDoc?.name ?? "").trim();
+    const nextPhoneRaw = (params.phone_number ?? params.patientDoc?.phone_number ?? "").trim();
+    const nextPhone10 = normalizePhoneForHash(nextPhoneRaw) || nextPhoneRaw;
+    const nextAge = params.age !== undefined ? String(params.age).trim() : (params.patientDoc?.age !== undefined ? String(params.patientDoc.age).trim() : undefined);
+    const nextSex = params.sex ?? params.patientDoc?.sex;
+    const nextAddress = params.address !== undefined ? params.address : params.patientDoc?.address;
+    const nextEmail = params.email !== undefined ? params.email : params.patientDoc?.email;
+
+    // 1. Update all prescriptions (active + all past prescriptions) belonging to this patient
+    const rxMap = new Map<string, any>();
+    for (const alias of refAliases) {
+        const byRef = await ctx.db
+            .query("prescriptions")
+            .withIndex("by_reference", (q) => q.eq("reference_number", alias))
+            .collect();
+        for (const rx of byRef) {
+            rxMap.set(String(rx._id), rx);
+        }
+    }
+
+    const phoneQueries = Array.from(new Set([oldPhoneRaw, oldPhone10, nextPhoneRaw, nextPhone10].filter(Boolean)));
+    for (const ph of phoneQueries) {
+        const byPhone = await ctx.db
+            .query("prescriptions")
+            .withIndex("by_phone", (q) => q.eq("phone_number", ph))
+            .collect();
+        for (const rx of byPhone) {
+            const rxRef = (rx.reference_number || "").trim().toUpperCase().replace(/^CH/i, "CRX");
+            if (refNorm && rxRef && rxRef !== refNorm) continue;
+            const matchesName =
+                (oldName && isFuzzySamePersonName(rx.patient_name, oldName)) ||
+                (nextName && isFuzzySamePersonName(rx.patient_name, nextName));
+            if (matchesName || (refNorm && rxRef === refNorm)) {
+                rxMap.set(String(rx._id), rx);
+            }
+        }
+    }
+
+    for (const rx of rxMap.values()) {
+        const rxPatch: Record<string, any> = {};
+        if (nextName && rx.patient_name !== nextName) rxPatch.patient_name = nextName;
+        if (nextPhone10 && rx.phone_number !== nextPhone10) rxPatch.phone_number = nextPhone10;
+        if (nextAge && nextAge !== "0" && rx.age !== nextAge) rxPatch.age = nextAge;
+        if (nextSex && rx.sex !== nextSex) rxPatch.sex = nextSex;
+        if (nextEmail !== undefined && rx.email !== nextEmail) rxPatch.email = nextEmail;
+        if (refNorm && !rx.reference_number) rxPatch.reference_number = refNorm;
+        if (Object.keys(rxPatch).length > 0) {
+            await ctx.db.patch(rx._id, rxPatch);
+        }
+    }
+
+    // 2. Update matching opd_queue entries
+    const patientIdStr = params.patientDoc?._id ? String(params.patientDoc._id) : undefined;
+    const recentQueue = await ctx.db.query("opd_queue").order("desc").take(250);
+    for (const qItem of recentQueue) {
+        const qRef = (qItem.uhid || "").trim().toUpperCase().replace(/^CH/i, "CRX");
+        const qPhone10 = normalizePhoneForHash(qItem.phone || "");
+        const matchesPatientId = patientIdStr && qItem.patientId && String(qItem.patientId) === patientIdStr;
+        const matchesRef = Boolean(refNorm && qRef && qRef === refNorm);
+        const matchesPhoneAndName =
+            Boolean(oldPhone10 && qPhone10 === oldPhone10) &&
+            ((oldName && isFuzzySamePersonName(qItem.name, oldName)) ||
+                (nextName && isFuzzySamePersonName(qItem.name, nextName)));
+        if (!matchesPatientId && !matchesRef && !matchesPhoneAndName) continue;
+
+        const qPatch: Record<string, any> = {};
+        if (nextName && qItem.name !== nextName) qPatch.name = nextName;
+        if (nextPhone10 && qItem.phone !== nextPhone10) qPatch.phone = nextPhone10;
+        if (nextAge && nextAge !== "0" && qItem.age !== nextAge) qPatch.age = nextAge;
+        if (nextSex && qItem.sex !== nextSex) qPatch.sex = nextSex;
+        if (nextAddress !== undefined && qItem.address !== nextAddress) qPatch.address = nextAddress;
+        if (nextEmail !== undefined && qItem.email !== nextEmail) qPatch.email = nextEmail;
+        if (Object.keys(qPatch).length > 0) {
+            qPatch.updated_at = Date.now();
+            await ctx.db.patch(qItem._id, qPatch);
+        }
+    }
+
+    // 3. Optionally update appointments (when edited from Patients directory)
+    if (params.syncAppointments) {
+        for (const ph of phoneQueries) {
+            const appts = await ctx.db
+                .query("appointments")
+                .withIndex("by_phone", (q) => q.eq("phone", ph))
+                .collect();
+            for (const appt of appts) {
+                const matchesName =
+                    (oldName && isFuzzySamePersonName(appt.name, oldName)) ||
+                    (nextName && isFuzzySamePersonName(appt.name, nextName));
+                if (!matchesName) continue;
+                const aPatch: Record<string, any> = {};
+                if (nextName && appt.name !== nextName) aPatch.name = nextName;
+                if (nextPhone10 && appt.phone !== nextPhone10) aPatch.phone = nextPhone10;
+                if (nextAge && nextAge !== "0" && String(appt.age ?? "") !== nextAge) aPatch.age = nextAge;
+                if (nextAddress !== undefined && appt.address !== nextAddress) aPatch.address = nextAddress;
+                if (Object.keys(aPatch).length > 0) {
+                    aPatch.updated_at = Date.now();
+                    await ctx.db.patch(appt._id, aPatch);
+                }
+            }
+        }
+    }
+}
+
+export async function syncPatientFromAppointmentUpdate(
+    ctx: MutationCtx,
+    params: {
+        appointmentId: string;
+        oldName?: string;
+        oldPhone?: string;
+        name?: string;
+        phone?: string;
+        age?: string;
+        sex?: "Male" | "Female" | "Other";
+        address?: string;
+        doctor_name?: string;
+        time?: string;
+    }
+) {
+    const oldName = (params.oldName || "").trim();
+    const oldPhoneRaw = (params.oldPhone || "").trim();
+    const oldPhone10 = normalizePhoneForHash(oldPhoneRaw);
+
+    const nextName = (params.name ?? params.oldName ?? "").trim();
+    const nextPhoneRaw = (params.phone ?? params.oldPhone ?? "").trim();
+    const nextPhone10 = normalizePhoneForHash(nextPhoneRaw) || nextPhoneRaw;
+    const nextAge = params.age !== undefined ? String(params.age).trim() : undefined;
+
+    const recentQueue = await ctx.db.query("opd_queue").order("desc").take(250);
+    const linkedQueueItems = recentQueue.filter(
+        (q) =>
+            q.appointmentId === params.appointmentId ||
+            q.queue_id === `appointment_${params.appointmentId}` ||
+            q.queue_id === `opd_wa_${params.appointmentId}`
+    );
+
+    let linkedPatientId: string | undefined;
+    let linkedUhid: string | undefined;
+    for (const qItem of linkedQueueItems) {
+        if (!linkedPatientId && qItem.patientId) linkedPatientId = String(qItem.patientId);
+        if (!linkedUhid && qItem.uhid) linkedUhid = String(qItem.uhid).trim();
+        const qPatch: Record<string, any> = {};
+        if (nextName && qItem.name !== nextName) qPatch.name = nextName;
+        if (nextPhone10 && qItem.phone !== nextPhone10) qPatch.phone = nextPhone10;
+        if (nextAge && nextAge !== "0" && qItem.age !== nextAge) qPatch.age = nextAge;
+        if (params.sex && qItem.sex !== params.sex) qPatch.sex = params.sex;
+        if (params.address !== undefined && qItem.address !== params.address) qPatch.address = params.address;
+        if (params.doctor_name && qItem.doctor !== params.doctor_name) qPatch.doctor = params.doctor_name;
+        if (params.time && qItem.time !== params.time) qPatch.time = params.time;
+        if (Object.keys(qPatch).length > 0) {
+            qPatch.updated_at = Date.now();
+            await ctx.db.patch(qItem._id, qPatch);
+        }
+    }
+
+    let patientDoc: any = null;
+    if (linkedPatientId) {
+        try {
+            patientDoc = await ctx.db.get(linkedPatientId as Id<"patients">);
+        } catch {}
+    }
+    if (!patientDoc && linkedUhid) {
+        patientDoc = await findPatientByReferenceAlias(ctx, linkedUhid);
+    }
+    if (!patientDoc) {
+        const phoneLookups = Array.from(new Set([oldPhoneRaw, oldPhone10, nextPhoneRaw, nextPhone10].filter(Boolean)));
+        for (const ph of phoneLookups) {
+            const cands = await ctx.db.query("patients").withIndex("by_phone", (q) => q.eq("phone_number", ph)).collect();
+            patientDoc =
+                cands.find((p) => oldName && isFuzzySamePersonName(p.name, oldName)) ||
+                cands.find((p) => nextName && isFuzzySamePersonName(p.name, nextName)) ||
+                null;
+            if (patientDoc) break;
+        }
+    }
+
+    if (patientDoc) {
+        const pPatch: Record<string, any> = {};
+        const finalName = nextName || patientDoc.name;
+        const finalPhone = nextPhone10 || patientDoc.phone_number;
+        if (nextName && patientDoc.name !== nextName) pPatch.name = nextName;
+        if (nextPhone10 && patientDoc.phone_number !== nextPhone10) pPatch.phone_number = nextPhone10;
+        if (nextAge && nextAge !== "0" && patientDoc.age !== nextAge) pPatch.age = nextAge;
+        if (params.sex && patientDoc.sex !== params.sex) pPatch.sex = params.sex;
+        if (params.address !== undefined && patientDoc.address !== params.address) pPatch.address = params.address;
+        if (Object.keys(pPatch).length > 0) {
+            pPatch.name_lower = normalizeNameForIndex(finalName);
+            pPatch.identity_hash = computeIdentityHash(finalPhone, finalName);
+            pPatch.search_terms = undefined;
+            await ctx.db.patch(patientDoc._id, pPatch);
+            await syncPatientSearch(
+                ctx,
+                patientDoc._id,
+                buildSearchTerms(finalName, finalPhone, patientDoc.reference_number || "")
+            );
+            patientDoc = await ctx.db.get(patientDoc._id);
+        }
+    }
+
+    await syncRelatedPatientRecords(ctx, {
+        patientDoc,
+        oldName,
+        oldPhone: oldPhoneRaw,
+        referenceNumber: patientDoc?.reference_number || linkedUhid,
+        name: nextName,
+        phone_number: nextPhone10,
+        age: nextAge,
+        sex: params.sex,
+        address: params.address,
+        syncAppointments: false,
+    });
+}
+
 export const update = mutation({
     args: {
         id: v.id("patients"),
@@ -637,6 +968,19 @@ export const update = mutation({
         });
         await syncPatientSearch(ctx, id, buildSearchTerms(nextName, nextPhone, current.reference_number || ""));
         const updated = await ctx.db.get(id);
+        await syncRelatedPatientRecords(ctx, {
+            patientDoc: updated || current,
+            oldName: current.name,
+            oldPhone: current.phone_number,
+            referenceNumber: current.reference_number,
+            name: updates.name,
+            phone_number: updates.phone_number,
+            age: updates.age,
+            sex: updates.sex,
+            address: updates.address,
+            email: updates.email,
+            syncAppointments: true,
+        });
         return stripInternalPatientFields(updated);
     },
 });
@@ -651,134 +995,128 @@ export const remove = mutation({
     },
 });
 
-export const mergeSamikshaToCRX0069 = mutation({
-    args: {},
-    handler: async (ctx) => {
-        const isSamikshaMatch = (name?: string, phone?: string, ref?: string) => {
-            const n = (name || "").toLowerCase();
-            const p = (phone || "").replace(/\D/g, "");
-            const r = (ref || "").trim().toUpperCase();
-            return (
-                (n.includes("samiksha") && (n.includes("varnerkar") || n.includes("saurangpate"))) ||
-                p === "9665651439" ||
-                p === "966561439" ||
-                r === "CRX0069" ||
-                r === "CRX4469" ||
-                r === "CRX7494"
-            );
-        };
+export const consolidateDuplicates = mutation({
+    args: {
+        targetId: v.id("patients"),
+        sourceIds: v.array(v.id("patients")),
+        name: v.optional(v.string()),
+        phone_number: v.optional(v.string()),
+        age: v.optional(v.string()),
+        sex: v.optional(v.union(v.literal("Male"), v.literal("Female"), v.literal("Other"))),
+        address: v.optional(v.string()),
+    },
+    handler: async (ctx, args) => {
+        const target = await ctx.db.get(args.targetId);
+        if (!target) throw new Error("Target patient not found");
 
-        // 1. Merge Patients table
-        const allPatients = await ctx.db.query("patients").collect();
-        const samikshaMatches = allPatients.filter((p) =>
-            isSamikshaMatch(p.name, p.phone_number, p.reference_number)
-        );
+        const targetRef = target.reference_number;
+        const nextName = args.name ?? target.name;
+        const nextPhone = args.phone_number ?? target.phone_number;
+        const nextAge = args.age ?? target.age;
+        const nextSex = args.sex ?? target.sex;
+        const nextAddress = args.address ?? target.address;
 
-        let targetPatientId: any = null;
-        if (samikshaMatches.length > 0) {
-            // Pick CRX0069 doc if present, else first match
-            const primaryDoc = samikshaMatches.find(p => p.reference_number === "CRX0069") || samikshaMatches[0];
-            targetPatientId = primaryDoc._id;
-            await ctx.db.patch(targetPatientId, {
-                reference_number: "CRX0069",
-                name: "samiksha varnerkar",
-                age: "21",
-                sex: "Female",
-                phone_number: "9665651439",
-                address: "waigao",
-            });
-            for (const doc of samikshaMatches) {
-                if (doc._id !== targetPatientId) {
-                    await ctx.db.delete(doc._id);
-                }
-            }
-        } else {
-            targetPatientId = await ctx.db.insert("patients", {
-                reference_number: "CRX0069",
-                name: "samiksha varnerkar",
-                age: "21",
-                sex: "Female",
-                phone_number: "9665651439",
-                address: "waigao",
-            });
-        }
-
-        // 2. Update all Prescriptions
-        const allRx = await ctx.db.query("prescriptions").collect();
-        const rxMatches = allRx.filter((r) =>
-            isSamikshaMatch(r.patient_name, r.phone_number, r.reference_number)
-        );
-        for (const rx of rxMatches) {
-            await ctx.db.patch(rx._id, {
-                patient_name: "samiksha varnerkar",
-                reference_number: "CRX0069",
-                phone_number: "9665651439",
-                age: "21",
-                sex: "Female",
-            });
-        }
-
-        // 3. Update all Bills
+        const mergedSourceRefs: string[] = [];
         const allBills = await ctx.db.query("bills").collect();
-        const billMatches = allBills.filter((b) =>
-            isSamikshaMatch(undefined, undefined, b.reference_number) || b.patient_id === targetPatientId
-        );
-        for (const bill of billMatches) {
-            await ctx.db.patch(bill._id, {
-                reference_number: "CRX0069",
-                patient_id: targetPatientId,
-            });
-        }
+        const allOpd = await ctx.db.query("opd_queue").collect();
 
-        // 4. Update and Deduplicate Appointments
-        const allAppts = await ctx.db.query("appointments").collect();
-        const apptMatches = allAppts.filter((a) =>
-            isSamikshaMatch(a.name, a.phone)
-        );
-        // Group appointments by date
-        const apptByDate = new Map<string, any[]>();
-        for (const a of apptMatches) {
-            const d = a.date || "nodate";
-            if (!apptByDate.has(d)) apptByDate.set(d, []);
-            apptByDate.get(d)!.push(a);
-        }
-        for (const [_, items] of apptByDate.entries()) {
-            if (items.length > 0) {
-                await ctx.db.patch(items[0]._id, {
-                    name: "samiksha varnerkar",
-                    phone: "9665651439",
-                    address: "waigao",
-                    age: 21,
-                    doctor_name: "Dr. Shillpa Raut",
-                });
-                for (let i = 1; i < items.length; i++) {
-                    await ctx.db.delete(items[i]._id);
+        for (const sourceId of args.sourceIds) {
+            if (String(sourceId) === String(args.targetId)) continue;
+            const src = await ctx.db.get(sourceId);
+            if (!src) continue;
+            const srcRef = src.reference_number;
+            if (srcRef) mergedSourceRefs.push(srcRef);
+
+            if (srcRef) {
+                const srcRx = await ctx.db
+                    .query("prescriptions")
+                    .withIndex("by_reference", (q) => q.eq("reference_number", srcRef))
+                    .collect();
+                for (const rx of srcRx) {
+                    await ctx.db.patch(rx._id, {
+                        reference_number: targetRef,
+                        patient_name: nextName,
+                        phone_number: nextPhone,
+                        age: nextAge,
+                        sex: nextSex,
+                    });
                 }
             }
-        }
 
-        // 5. Update / Merge any opd_queue items
-        const allOpd = await ctx.db.query("opd_queue").collect();
-        const opdMatches = allOpd.filter((o) =>
-            isSamikshaMatch(o.name, o.phone, o.uhid)
-        );
-        if (opdMatches.length > 0) {
-            await ctx.db.patch(opdMatches[0]._id, {
-                name: "samiksha varnerkar",
-                uhid: "CRX0069",
-                phone: "9665651439",
-                age: "21",
-                sex: "Female",
-                address: "waigao",
-                doctor: "Dr. Shillpa Raut",
-                department: "Obstetrics & Gynaecology",
-            });
-            for (let i = 1; i < opdMatches.length; i++) {
-                await ctx.db.delete(opdMatches[i]._id);
+            for (const bill of allBills) {
+                if (bill.patient_id === String(sourceId) || (srcRef && bill.reference_number === srcRef)) {
+                    await ctx.db.patch(bill._id, {
+                        patient_id: String(args.targetId),
+                        reference_number: targetRef,
+                    });
+                }
             }
+
+            for (const qItem of allOpd) {
+                if (qItem.patientId === String(sourceId) || (srcRef && qItem.uhid === srcRef)) {
+                    await ctx.db.patch(qItem._id, {
+                        patientId: String(args.targetId),
+                        uhid: targetRef,
+                        name: nextName,
+                        age: nextAge,
+                        sex: nextSex,
+                        phone: nextPhone,
+                        address: nextAddress,
+                        updated_at: Date.now(),
+                    });
+                }
+            }
+
+            const searchEntry = await ctx.db.query("patient_search")
+                .withIndex("by_patient", (q) => q.eq("patient_id", sourceId)).first();
+            if (searchEntry) await ctx.db.delete(searchEntry._id);
+            await ctx.db.delete(sourceId);
         }
 
-        return targetPatientId;
+        const targetRx = await ctx.db
+            .query("prescriptions")
+            .withIndex("by_reference", (q) => q.eq("reference_number", targetRef))
+            .collect();
+        const uniqueDates = Array.from(new Set(
+            targetRx
+                .map((r) => r.prescription_date || new Date(r._creationTime).toISOString().split("T")[0])
+                .filter(Boolean)
+        )).sort().reverse();
+
+        await ctx.db.patch(args.targetId, {
+            name: nextName,
+            name_lower: normalizeNameForIndex(nextName),
+            phone_number: nextPhone,
+            age: nextAge,
+            sex: nextSex,
+            address: nextAddress,
+            identity_hash: computeIdentityHash(nextPhone, nextName),
+            search_terms: undefined,
+            ...(uniqueDates[0] ? { last_visit_date: uniqueDates[0] } : {}),
+            ...(uniqueDates[1] ? { previous_visit_date: uniqueDates[1] } : {}),
+        });
+        await syncPatientSearch(ctx, args.targetId, buildSearchTerms(nextName, nextPhone, targetRef));
+
+        const updatedTarget = await ctx.db.get(args.targetId);
+        await syncRelatedPatientRecords(ctx, {
+            patientDoc: updatedTarget || target,
+            oldName: target.name,
+            oldPhone: target.phone_number,
+            referenceNumber: targetRef,
+            name: nextName,
+            phone_number: nextPhone,
+            age: nextAge,
+            sex: nextSex,
+            address: nextAddress,
+            syncAppointments: true,
+        });
+
+        return {
+            targetId: String(args.targetId),
+            targetRef,
+            mergedSourceRefs,
+            prescriptionCount: targetRx.length,
+        };
     },
 });
 
@@ -890,5 +1228,125 @@ export const repairLaxmiAndKajal = mutation({
         }
 
         return { success: true, laxmiId, kajalId };
+    },
+});
+
+export const repairCrx1376AndCrx1460 = mutation({
+    args: {},
+    handler: async (ctx) => {
+        const isPrathna = (name?: string, phone?: string) => {
+            const n = (name || "").trim().toLowerCase();
+            const p = normalizePhoneForHash(phone || "");
+            return p === "9834645332" || (n.includes("prathna") && n.includes("kamb"));
+        };
+        const isDeepa = (name?: string, phone?: string) => {
+            const n = (name || "").trim().toLowerCase();
+            const p = normalizePhoneForHash(phone || "");
+            return p === "8390965239" || p === "9390965239" || (n.includes("deepa") && n.includes("fating"));
+        };
+
+        const allPatients = await ctx.db.query("patients").collect();
+        const prathnaRows = allPatients.filter((p) => isPrathna(p.name, p.phone_number));
+        const deepaRows = allPatients.filter((p) => isDeepa(p.name, p.phone_number));
+        const unexpected = allPatients.filter((p) => {
+            const r = (p.reference_number || "").trim().toUpperCase().replace(/^CH/, "CRX");
+            return (r === "CRX1376" || r === "CRX1460") && !isPrathna(p.name, p.phone_number) && !isDeepa(p.name, p.phone_number);
+        });
+        if (unexpected.length > 0) {
+            throw new Error(`Unexpected third patient on CRX1376/CRX1460: ${unexpected[0].name}`);
+        }
+
+        // 1. Switch Prathna Kambale from CRX1376 -> CRX1460
+        let prathnaId: any = null;
+        for (const [idx, row] of prathnaRows.entries()) {
+            if (idx === 0) {
+                prathnaId = row._id;
+                await ctx.db.patch(prathnaId, {
+                    reference_number: "CRX1460",
+                    name_lower: normalizeNameForIndex(row.name),
+                    identity_hash: computeIdentityHash(row.phone_number, row.name),
+                });
+                await syncPatientSearch(ctx, prathnaId, buildSearchTerms(row.name, row.phone_number, "CRX1460"));
+            } else {
+                const sEntry = await ctx.db.query("patient_search").withIndex("by_patient", (q) => q.eq("patient_id", row._id)).first();
+                if (sEntry) await ctx.db.delete(sEntry._id);
+                await ctx.db.delete(row._id);
+            }
+        }
+
+        // 2. Consolidate Deepa Fating onto CRX1376
+        const primaryDeepa =
+            deepaRows.find((p) => normalizePhoneForHash(p.phone_number) === "8390965239") ||
+            deepaRows[0] ||
+            null;
+
+        let deepaId: any = null;
+        if (primaryDeepa) {
+            deepaId = primaryDeepa._id;
+            const deepaPhone = normalizePhoneForHash(primaryDeepa.phone_number) === "8390965239"
+                ? "8390965239"
+                : primaryDeepa.phone_number;
+            await ctx.db.patch(deepaId, {
+                reference_number: "CRX1376",
+                phone_number: deepaPhone,
+                name_lower: normalizeNameForIndex(primaryDeepa.name),
+                identity_hash: computeIdentityHash(deepaPhone, primaryDeepa.name),
+            });
+            await syncPatientSearch(ctx, deepaId, buildSearchTerms(primaryDeepa.name, deepaPhone, "CRX1376"));
+
+            for (const row of deepaRows) {
+                if (row._id === deepaId) continue;
+                const sEntry = await ctx.db.query("patient_search").withIndex("by_patient", (q) => q.eq("patient_id", row._id)).first();
+                if (sEntry) await ctx.db.delete(sEntry._id);
+                await ctx.db.delete(row._id);
+            }
+        }
+
+        // 3. Repoint OPD queue, prescriptions, bills, and IPD records
+        const allOpd = await ctx.db.query("opd_queue").collect();
+        for (const item of allOpd) {
+            const ref = (item.uhid || "").trim().toUpperCase().replace(/^CH/, "CRX");
+            if (prathnaId && ((item.patientId && item.patientId === String(prathnaId)) || (ref === "CRX1376" && isPrathna(item.name, item.phone)))) {
+                await ctx.db.patch(item._id, { uhid: "CRX1460", patientId: String(prathnaId) });
+            } else if ((ref === "CRX1460" || ref === "CRX1376") && isDeepa(item.name, item.phone)) {
+                await ctx.db.patch(item._id, { uhid: "CRX1376", ...(deepaId ? { patientId: String(deepaId) } : {}) });
+            }
+        }
+
+        const allRx = await ctx.db.query("prescriptions").collect();
+        const deepaOpd = allOpd.find((item) => isDeepa(item.name, item.phone) && item.registeredAt?.startsWith("2026-12-15"));
+        for (const rx of allRx) {
+            const ref = (rx.reference_number || "").trim().toUpperCase().replace(/^CH/, "CRX");
+            if (ref === "CRX1376" && isPrathna(rx.patient_name, rx.phone_number)) {
+                await ctx.db.patch(rx._id, { reference_number: "CRX1460" });
+            } else if ((ref === "CRX1460" || ref === "CRX1376") && isDeepa(rx.patient_name, rx.phone_number)) {
+                const patch: Record<string, any> = { reference_number: "CRX1376" };
+                if (rx.prescription_date === "2026-12-15") {
+                    if (deepaOpd?.doctor) patch.doctor_name = deepaOpd.doctor;
+                    if (deepaOpd?.queue_id && !rx.opd_visit_id) patch.opd_visit_id = deepaOpd.queue_id;
+                }
+                await ctx.db.patch(rx._id, patch);
+            }
+        }
+
+        const allBills = await ctx.db.query("bills").collect();
+        for (const bill of allBills) {
+            const ref = (bill.reference_number || "").trim().toUpperCase().replace(/^CH/, "CRX");
+            if (prathnaId && bill.patient_id === String(prathnaId)) {
+                await ctx.db.patch(bill._id, { reference_number: "CRX1460" });
+            } else if (deepaId && (ref === "CRX1460" || bill.patient_id === String(deepaId) || deepaRows.some((r) => String(r._id) === bill.patient_id))) {
+                await ctx.db.patch(bill._id, { reference_number: "CRX1376", patient_id: String(deepaId) });
+            }
+        }
+
+        const counter = await ctx.db
+            .query("reference_counter")
+            .withIndex("by_counter_id", (q) => q.eq("counter_id", 1))
+            .first();
+        if (counter && counter.current_number < 1460) {
+            await ctx.db.patch(counter._id, { current_number: 1460 });
+        }
+
+        return { success: true, deepaId, prathnaId };
     },
 });

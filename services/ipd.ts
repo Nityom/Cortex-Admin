@@ -1,9 +1,9 @@
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL || "https://majestic-setter-702.convex.cloud";
-const convexClient = new ConvexHttpClient(convexUrl);
+const convexClient = new ConvexHttpClient(convexUrl || "");
 
 const STORAGE_KEY = "cortex_ipd_admissions_v1";
 const BED_CONFIG_STORAGE_KEY = "cortex_ipd_bed_config_v1";

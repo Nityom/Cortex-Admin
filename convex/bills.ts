@@ -157,18 +157,38 @@ export const list = query({
             const endStr = args.endDate || args.startDate!;
             const startMs = new Date(`${startStr}T00:00:00+05:30`).getTime();
             const endMs = new Date(`${endStr}T23:59:59.999+05:30`).getTime();
-            bills = await ctx.db
-                .query("bills")
-                .withIndex("by_creation_time", (q) =>
-                    q.gte("_creationTime", startMs).lte("_creationTime", endMs)
-                )
-                .order("desc")
-                .collect();
+            const [byCreation, byBillDate] = await Promise.all([
+                ctx.db
+                    .query("bills")
+                    .withIndex("by_creation_time", (q) =>
+                        q.gte("_creationTime", startMs).lte("_creationTime", endMs)
+                    )
+                    .order("desc")
+                    .collect(),
+                ctx.db
+                    .query("bills")
+                    .withIndex("by_bill_date", (q) =>
+                        q.gte("bill_date", startStr).lte("bill_date", endStr)
+                    )
+                    .order("desc")
+                    .collect(),
+            ]);
+            const merged = new Map<string, any>();
+            for (const b of byCreation) {
+                if ((b as any).bill_date && ((b as any).bill_date < startStr || (b as any).bill_date > endStr)) {
+                    continue;
+                }
+                merged.set(String(b._id), b);
+            }
+            for (const b of byBillDate) {
+                merged.set(String(b._id), b);
+            }
+            bills = Array.from(merged.values()).sort((a, b) => b._creationTime - a._creationTime);
         } else if (args.limit && args.limit > 0) {
             bills = await ctx.db.query("bills").order("desc").take(args.limit);
         } else {
-            // Default to safe limit to avoid unbounded full-table scans
-            bills = await ctx.db.query("bills").order("desc").take(100);
+            // Default to safe limit to include recent multi-day bills cleanly
+            bills = await ctx.db.query("bills").order("desc").take(250);
         }
 
         // Optimized Batch Lookup for patients: fetch each unique reference_number only once

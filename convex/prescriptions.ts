@@ -400,6 +400,7 @@ export const create = mutation({
         diagnosis: v.optional(v.string()),
         treatment_plan: v.optional(v.any()), // JSON
         findings: v.optional(v.string()),
+        obstetric_history: v.optional(v.string()),
         oral_exam_notes: v.optional(v.string()),
         selected_teeth: v.optional(v.any()), // JSON
         medicines: v.optional(v.any()), // JSON
@@ -483,6 +484,12 @@ export const create = mutation({
         if (args.chief_complaint) {
             await recordComplaintsToCatalog(ctx, args.chief_complaint);
         }
+        if (args.findings) {
+            await recordTextLinesToCatalog(ctx, "findings_catalog", args.findings);
+        }
+        if (args.advice) {
+            await recordTextLinesToCatalog(ctx, "advice_catalog", args.advice);
+        }
 
         // Auto-mark corresponding OPD queue item & appointment as Completed
         await markOpdQueueCompletedForPrescription(ctx, prescription);
@@ -514,6 +521,7 @@ export const update = mutation({
         diagnosis: v.optional(v.string()),
         treatment_plan: v.optional(v.any()), // JSON
         findings: v.optional(v.string()),
+        obstetric_history: v.optional(v.string()),
         oral_exam_notes: v.optional(v.string()),
         selected_teeth: v.optional(v.any()), // JSON
         medicines: v.optional(v.any()), // JSON
@@ -632,6 +640,12 @@ export const update = mutation({
         }
         if (updates.chief_complaint) {
             await recordComplaintsToCatalog(ctx, updates.chief_complaint);
+        }
+        if (updates.findings) {
+            await recordTextLinesToCatalog(ctx, "findings_catalog", updates.findings);
+        }
+        if (updates.advice) {
+            await recordTextLinesToCatalog(ctx, "advice_catalog", updates.advice);
         }
 
         // Auto-mark corresponding OPD queue item & appointment as Completed
@@ -1774,6 +1788,154 @@ export const autoSavePrescriptionComplaint = mutation({
     },
 });
 
+async function recordTextLinesToCatalog(
+    ctx: any,
+    table: "findings_catalog" | "advice_catalog",
+    text?: string,
+    category?: string
+) {
+    if (!text) return;
+    const parts = text
+        .split(/[\n;]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+    if (parts.length === 0) return;
+
+    try {
+        const now = Date.now();
+        for (const part of parts) {
+            const existing = await ctx.db
+                .query(table)
+                .withIndex("by_name", (q: any) => q.eq("name", part))
+                .first();
+            if (existing) {
+                await ctx.db.patch(existing._id, {
+                    count: (existing.count || 1) + 1,
+                    last_used_at: now,
+                    ...(category ? { category } : {}),
+                });
+            } else {
+                await ctx.db.insert(table, {
+                    name: part,
+                    count: 1,
+                    last_used_at: now,
+                    created_at: now,
+                    ...(category ? { category } : {}),
+                });
+            }
+        }
+    } catch (err) {
+        console.error(`Error auto-recording ${table}:`, err);
+    }
+}
+
+async function getTextCatalogSuggestions(
+    ctx: any,
+    table: "findings_catalog" | "advice_catalog",
+    field: "findings" | "advice",
+    queryStr?: string,
+    limit?: number
+) {
+    const maxLimit = limit || 30;
+    const q = (queryStr || "").trim().toLowerCase();
+
+    const savedCatalog = await ctx.db.query(table).order("desc").take(80);
+    const recentRx = await ctx.db.query("prescriptions").order("desc").take(40);
+
+    const map = new Map<string, { name: string; count: number; lastUsed: number }>();
+
+    for (const item of savedCatalog) {
+        if (!item.name || !item.name.trim()) continue;
+        const key = item.name.trim().toLowerCase();
+        map.set(key, {
+            name: item.name.trim(),
+            count: item.count || 1,
+            lastUsed: item.last_used_at || item.created_at || 0,
+        });
+    }
+
+    for (const rx of recentRx) {
+        const raw = rx[field];
+        if (!raw || typeof raw !== "string") continue;
+        const parts = raw.split(/[\n;]+/).map((s: string) => s.trim()).filter((s: string) => s.length >= 2);
+        for (const part of parts) {
+            const key = part.toLowerCase();
+            const existing = map.get(key);
+            if (existing) {
+                existing.count += 1;
+            } else {
+                map.set(key, { name: part, count: 1, lastUsed: rx._creationTime || 0 });
+            }
+        }
+    }
+
+    let items = Array.from(map.values());
+    if (q) {
+        items = items.filter((item) => item.name.toLowerCase().includes(q));
+        items.sort((a, b) => {
+            const aName = a.name.toLowerCase();
+            const bName = b.name.toLowerCase();
+            if ((aName === q) !== (bName === q)) return aName === q ? -1 : 1;
+            if (aName.startsWith(q) !== bName.startsWith(q)) return aName.startsWith(q) ? -1 : 1;
+            return (b.count - a.count) || (b.lastUsed - a.lastUsed);
+        });
+    } else {
+        items.sort((a, b) => (b.count - a.count) || (b.lastUsed - a.lastUsed));
+    }
+
+    return items.slice(0, maxLimit).map((item) => item.name);
+}
+
+export const saveFinding = mutation({
+    args: { name: v.string(), category: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        await recordTextLinesToCatalog(ctx, "findings_catalog", args.name, args.category);
+        return { success: true };
+    },
+});
+
+export const getFindingSuggestions = query({
+    args: { query: v.optional(v.string()), limit: v.optional(v.number()) },
+    handler: async (ctx, args) => getTextCatalogSuggestions(ctx, "findings_catalog", "findings", args.query, args.limit),
+});
+
+export const autoSavePrescriptionFinding = mutation({
+    args: { id: v.string(), findings: v.string() },
+    handler: async (ctx, args) => {
+        try {
+            const existing = await ctx.db.get(args.id as any);
+            if (existing) await ctx.db.patch(existing._id, { findings: args.findings });
+        } catch {}
+        await recordTextLinesToCatalog(ctx, "findings_catalog", args.findings);
+        return { success: true };
+    },
+});
+
+export const saveAdvice = mutation({
+    args: { name: v.string(), category: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        await recordTextLinesToCatalog(ctx, "advice_catalog", args.name, args.category);
+        return { success: true };
+    },
+});
+
+export const getAdviceSuggestions = query({
+    args: { query: v.optional(v.string()), limit: v.optional(v.number()) },
+    handler: async (ctx, args) => getTextCatalogSuggestions(ctx, "advice_catalog", "advice", args.query, args.limit),
+});
+
+export const autoSavePrescriptionAdvice = mutation({
+    args: { id: v.string(), advice: v.string() },
+    handler: async (ctx, args) => {
+        try {
+            const existing = await ctx.db.get(args.id as any);
+            if (existing) await ctx.db.patch(existing._id, { advice: args.advice });
+        } catch {}
+        await recordTextLinesToCatalog(ctx, "advice_catalog", args.advice);
+        return { success: true };
+    },
+});
+
 export const repairMismatchedVisitIds = mutation({
     args: {},
     handler: async (ctx) => {
@@ -1814,3 +1976,13 @@ export const repairMismatchedVisitIds = mutation({
     },
 });
 
+
+export const autoSavePrescriptionObstetricHistory = mutation({
+    args: { id: v.string(), obstetric_history: v.string() },
+    handler: async (ctx, args) => {
+        const existing = await ctx.db.get(args.id as any);
+        if (!existing) throw new Error('Prescription not found.');
+        await ctx.db.patch(existing._id, { obstetric_history: args.obstetric_history });
+        return { success: true };
+    },
+});

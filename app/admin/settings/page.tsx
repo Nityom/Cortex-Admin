@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { useMutation, useQuery } from "@/lib/backend/react";
+import { api } from "@/lib/backend/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { hospitalConfig, resolveDoctorFeeConfig } from "@/config/hospital";
 import { getDoctorBadgeStyle } from "@/lib/doctorColors";

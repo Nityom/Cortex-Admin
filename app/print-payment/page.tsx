@@ -1,7 +1,7 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { useQuery } from 'convex/react';
-import { api } from '@/convex/_generated/api';
+import { useQuery } from "@/lib/backend/react";
+import { api } from "@/lib/backend/api";
 import type { Id } from '@/convex/_generated/dataModel';
 
 export default function PrintPayment() {

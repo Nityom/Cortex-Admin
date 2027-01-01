@@ -11,6 +11,7 @@ import {
   ClinicalSectionPreset,
 } from '@/services/clinicalSectionPresets';
 import { getAllTemplates, cleanTemplateName } from '@/services/templates';
+import { getAdviceSuggestions, autoSavePrescriptionAdvice } from '@/services/prescription';
 
 export interface TestRequestedItem {
   id: string;
@@ -124,6 +125,7 @@ interface PrescriptionClinicalNotesSectionProps {
   setGeneralExam: React.Dispatch<React.SetStateAction<string>>;
   selectedDoctorName?: string;
   onRestorePreviousNote?: (fieldKey: string) => void;
+  prescriptionId?: string;
 }
 
 export default function PrescriptionClinicalNotesSection({
@@ -159,6 +161,7 @@ export default function PrescriptionClinicalNotesSection({
   setGeneralExam,
   selectedDoctorName,
   onRestorePreviousNote,
+  prescriptionId,
 }: PrescriptionClinicalNotesSectionProps) {
   const isGynae = (selectedDoctorName || "").toLowerCase().includes("shilpa") || (selectedDoctorName || "").toLowerCase().includes("shillpa") || (selectedDoctorName || "").toLowerCase().includes("gyn");
   const docCategory = isGynae ? "Obstetrics & Gynaecology" : "Orthopaedics";
@@ -166,10 +169,22 @@ export default function PrescriptionClinicalNotesSection({
   const [highlightedSuggestionIdx, setHighlightedSuggestionIdx] = useState(-1);
   const [savedCustomTests, setSavedCustomTests] = useState<string[]>([]);
 
-  // Advice auto-suggest state
+  // Advice auto-suggest & auto-save state
   const [showAdviceSuggestions, setShowAdviceSuggestions] = useState(false);
   const [highlightedAdviceIdx, setHighlightedAdviceIdx] = useState(0);
   const [templateUpdateTrigger, setTemplateUpdateTrigger] = useState(0);
+  const [adviceHistory, setAdviceHistory] = useState<string[]>([]);
+  const lastSavedAdviceRef = useRef<string>('');
+
+  const persistAdvice = useCallback(
+    (val: string) => {
+      const trimmed = val.trim();
+      if (trimmed.length < 2 || trimmed === lastSavedAdviceRef.current) return;
+      lastSavedAdviceRef.current = trimmed;
+      autoSavePrescriptionAdvice(prescriptionId, trimmed).catch(() => {});
+    },
+    [prescriptionId]
+  );
 
   const testInputRef = useRef<HTMLInputElement>(null);
   const suggestionsBoxRef = useRef<HTMLDivElement>(null);
@@ -217,6 +232,37 @@ export default function PrescriptionClinicalNotesSection({
       })
       .catch(() => {});
   }, [loadSavedCustomTests]);
+
+  // Sync saved advice section templates in background & fetch catalog/history suggestions
+  useEffect(() => {
+    fetchSectionTemplatesFromConvex('advice')
+      .then((list) => {
+        if (list && list.length > 0) {
+          setTemplateUpdateTrigger((prev) => prev + 1);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!showAdviceSuggestions) return;
+    const lines = (advice || '').split('\n');
+    const lastLine = lines[lines.length - 1].trim();
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      getAdviceSuggestions(lastLine, 30)
+        .then((res) => {
+          if (!cancelled && Array.isArray(res)) {
+            setAdviceHistory(res);
+          }
+        })
+        .catch(() => {});
+    }, lastLine.length === 0 ? 0 : 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [advice, showAdviceSuggestions]);
 
   // Keep all section templates reactively updated
   useEffect(() => {
@@ -337,11 +383,29 @@ export default function PrescriptionClinicalNotesSection({
 
   // Suggestions strictly from real saved Advice templates (localStorage + master templates)
   const adviceSuggestions = useMemo(() => {
-    const q = (advice || '').trim().toLowerCase();
+    const lines = (advice || '').split('\n');
+    const lastLine = lines[lines.length - 1].trim().toLowerCase();
+    const q = lastLine || (advice || '').trim().toLowerCase();
     const list: Array<{ name: string; tag: string; value: string }> = [];
     const seen = new Set<string>();
 
-    // 1. Saved custom advice templates
+    // 1. History & catalog suggestions (most frequent / recent)
+    for (const hist of adviceHistory) {
+      const val = (hist || '').trim();
+      const key = val.toLowerCase();
+      if (key && !seen.has(key)) {
+        if (!q || key.includes(q)) {
+          seen.add(key);
+          list.push({
+            name: val,
+            value: val,
+            tag: 'History',
+          });
+        }
+      }
+    }
+
+    // 2. Saved custom advice templates
     try {
       const customAdvice = getSectionCustomTemplates('advice');
       for (const tmpl of customAdvice) {
@@ -360,7 +424,7 @@ export default function PrescriptionClinicalNotesSection({
       }
     } catch {}
 
-    // 2. Master templates advice
+    // 3. Master templates advice
     try {
       const allTemplates = getAllTemplates();
       for (const tmpl of allTemplates) {
@@ -381,13 +445,19 @@ export default function PrescriptionClinicalNotesSection({
       }
     } catch {}
 
-    return list.slice(0, 10);
-  }, [advice, templateUpdateTrigger]);
+    return list.slice(0, 12);
+  }, [advice, adviceHistory, templateUpdateTrigger]);
 
-  // Handle selecting a suggested advice (replaces temporary search text cleanly)
+  // Handle selecting a suggested advice (replaces active line or whole box & auto-saves)
   const handleSelectAdviceSuggestion = (item: { name: string; value: string; tag: string }) => {
     const textToInsert = (item.value || item.name || '').trim();
-    onUpdateAdvice(textToInsert);
+    const lines = (advice || '').split('\n');
+    const shouldReplaceLastLine = lines.length > 1 && !textToInsert.includes('\n');
+    const finalText = shouldReplaceLastLine
+      ? [...lines.slice(0, -1), textToInsert].join('\n')
+      : textToInsert;
+    onUpdateAdvice(finalText);
+    persistAdvice(finalText);
     setShowAdviceSuggestions(false);
   };
 
@@ -489,7 +559,9 @@ export default function PrescriptionClinicalNotesSection({
                 align="right"
                 onApplyPreset={(val) => {
                   const text = typeof val === 'string' ? val : JSON.stringify(val);
-                  onUpdateAdvice(text.trim());
+                  const clean = text.trim();
+                  onUpdateAdvice(clean);
+                  persistAdvice(clean);
                 }}
               />
               <button
@@ -513,6 +585,11 @@ export default function PrescriptionClinicalNotesSection({
                   setShowAdviceSuggestions(true);
                   setHighlightedAdviceIdx(0);
                 }}
+                onBlur={(e) => {
+                  const currentVal = e.currentTarget.value;
+                  setTimeout(() => setShowAdviceSuggestions(false), 150);
+                  persistAdvice(currentVal);
+                }}
                 onChange={(e) => {
                   onUpdateAdvice(e.target.value);
                   setShowAdviceSuggestions(true);
@@ -530,8 +607,15 @@ export default function PrescriptionClinicalNotesSection({
                       setHighlightedAdviceIdx((prev) => (prev - 1 + adviceSuggestions.length) % adviceSuggestions.length);
                       return;
                     }
-                    if (e.key === 'Enter') {
-                      setShowAdviceSuggestions(false);
+                    if (e.key === 'Tab') {
+                      e.preventDefault();
+                      const picked = adviceSuggestions[highlightedAdviceIdx] || adviceSuggestions[0];
+                      if (picked) handleSelectAdviceSuggestion(picked);
+                      return;
+                    }
+                    if (e.key === 'Enter' && adviceSuggestions[highlightedAdviceIdx] && (advice || '').trim().length > 0) {
+                      e.preventDefault();
+                      handleSelectAdviceSuggestion(adviceSuggestions[highlightedAdviceIdx]);
                       return;
                     }
                     if (e.key === 'Escape') {
@@ -555,13 +639,16 @@ export default function PrescriptionClinicalNotesSection({
                       <Sparkles className="w-3 h-3 text-emerald-600" />
                       Suggestions
                     </span>
-                    <span className="text-[10px] text-slate-400">↑↓ to navigate • Enter to pick</span>
+                    <span className="text-[10px] text-slate-400">↑↓ navigate • Tab/Click pick</span>
                   </div>
                   <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 scrollbar-thin">
                     {adviceSuggestions.map((item, idx) => (
                       <div
                         key={`${item.name}-${idx}`}
-                        onClick={() => handleSelectAdviceSuggestion(item)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectAdviceSuggestion(item);
+                        }}
                         onMouseEnter={() => setHighlightedAdviceIdx(idx)}
                         className={`px-3 py-2 text-xs cursor-pointer flex items-center justify-between gap-2 transition ${
                           idx === highlightedAdviceIdx
@@ -570,6 +657,9 @@ export default function PrescriptionClinicalNotesSection({
                         }`}
                       >
                         <span className="truncate font-semibold">{cleanTemplateName(item.name)}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-medium shrink-0">
+                          {item.tag}
+                        </span>
                       </div>
                     ))}
                   </div>

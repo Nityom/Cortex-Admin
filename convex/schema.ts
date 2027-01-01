@@ -99,6 +99,7 @@ export default defineSchema({
     diagnosis: v.optional(v.string()),
     treatment_plan: v.optional(v.any()), // JSON array
     findings: v.optional(v.string()),
+    obstetric_history: v.optional(v.string()),
     oral_exam_notes: v.optional(v.string()),
     selected_teeth: v.optional(v.any()), // JSON
     medicines: v.optional(v.any()), // JSON
@@ -122,6 +123,7 @@ export default defineSchema({
     patient_id: v.string(),
     reference_number: v.string(),
     bill_number: v.optional(v.string()),
+    bill_date: v.optional(v.string()), // YYYY-MM-DD (used for backfilled bills)
     total_amount: v.number(),
     paid_amount: v.number(),
     balance_amount: v.number(),
@@ -133,7 +135,8 @@ export default defineSchema({
   })
     .index("by_prescription", ["prescription_id"])
     .index("by_patient", ["patient_id"])
-    .index("by_status", ["payment_status"]),
+    .index("by_status", ["payment_status"])
+    .index("by_bill_date", ["bill_date"]),
 
   medicines: defineTable({
     name: v.string(),
@@ -737,6 +740,7 @@ export default defineSchema({
     dr_notes: v.optional(v.string()),
     quick_notes: v.optional(v.string()),
     findings: v.optional(v.string()),
+    obstetric_history: v.optional(v.string()),
     procedure_advice: v.optional(v.string()),
     diet_exercise: v.optional(v.string()),
     investigations: v.optional(v.string()),
@@ -757,5 +761,25 @@ export default defineSchema({
   })
     .index("by_template_id", ["template_id"])
     .index("by_category", ["category"]),
+
+  findings_catalog: defineTable({
+    name: v.string(),
+    count: v.optional(v.number()),
+    category: v.optional(v.string()),
+    last_used_at: v.optional(v.number()),
+    created_at: v.optional(v.number()),
+  })
+    .index("by_name", ["name"])
+    .index("by_last_used", ["last_used_at"]),
+
+  advice_catalog: defineTable({
+    name: v.string(),
+    count: v.optional(v.number()),
+    category: v.optional(v.string()),
+    last_used_at: v.optional(v.number()),
+    created_at: v.optional(v.number()),
+  })
+    .index("by_name", ["name"])
+    .index("by_last_used", ["last_used_at"]),
 });
 

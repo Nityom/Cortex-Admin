@@ -46,9 +46,9 @@ import {
   clearAllPrescriptionDrafts,
 } from '@/services/prescriptionDraftService';
 import { Doctor } from '@/types/doctor';
-import { ConvexHttpClient } from 'convex/browser';
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from '@/convex/_generated/api';
+import { api } from "@/lib/backend/api";
 import {
   autoRecordMedicineStock,
   deductPrescriptionConsumables,
@@ -65,15 +65,13 @@ import { updateBill, getBillByPrescriptionId } from '@/services/bills';
 import { paymentTransactionService } from '@/services/payment-transactions';
 import { calculateMedicineQuantity } from '@/lib/medicineQuantity';
 import { getDoctorProfile, resolveDoctorFeeConfig } from '@/config/hospital';
-import { useQuery } from 'convex/react';
+import { useQuery } from "@/lib/backend/react";
 import { opdQueueService } from '@/services/opdQueue';
 import { sendPrescriptionOnWhatsApp } from '@/services/whatsappNotification';
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-if (!convexUrl) {
-  throw new Error('NEXT_PUBLIC_CONVEX_URL is not configured.');
-}
-const convexClient = new ConvexHttpClient(convexUrl);
+if (!convexUrl && process.env.NEXT_PUBLIC_BACKEND !== "hostinger") { throw new Error('NEXT_PUBLIC_CONVEX_URL is not configured.'); }
+const convexClient = new ConvexHttpClient(convexUrl || "");
 
 export interface FormData {
   patientName: string;
@@ -139,7 +137,7 @@ export function usePrescriptionForm() {
             const valid = new Set<string>(DEFAULT_RX_SECTION_ORDER);
             const complete = Array.from(new Set<PrescriptionSectionKey>(
               parsed.filter((key): key is PrescriptionSectionKey =>
-                typeof key === 'string' && valid.has(key)
+                typeof key === 'string' && key !== 'obstetric_history' && valid.has(key)
               )
             ));
             for (const key of DEFAULT_RX_SECTION_ORDER) {
@@ -187,6 +185,7 @@ export function usePrescriptionForm() {
               next_visit: true,
               signature: true,
               ...parsed,
+              obstetric_history: false,
             };
           }
         }
@@ -199,6 +198,7 @@ export function usePrescriptionForm() {
       diagnosis: true,
       history: true,
       findings: true,
+      obstetric_history: false,
       drawing_board: true,
       medicines: true,
       clinical_notes: true,
@@ -232,6 +232,10 @@ export function usePrescriptionForm() {
 
   // Live doctor fee settings from Convex (synced with /admin/settings)
   const liveDoctors = useQuery(api.doctors.list, {});
+  const liveDoctorsRef = useRef<any[]>(liveDoctors || []);
+  useEffect(() => {
+    if (liveDoctors) liveDoctorsRef.current = liveDoctors;
+  }, [liveDoctors]);
 
   // Print Modal with section checkboxes and live preview
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -240,6 +244,7 @@ export function usePrescriptionForm() {
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
   const [emailModalCustomData, setEmailModalCustomData] = useState<PrescriptionEmailModalData | null>(null);
   const [emailSuccessPrompt, setEmailSuccessPrompt] = useState(false);
+  const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
 
   // Active top navigation tab ('1st Visit' vs 'Repeat Patient' vs 'View Past')
   const [activeTab, setActiveTab] = useState<'1st Visit' | 'Repeat Patient' | 'View Past'>('1st Visit');
@@ -282,12 +287,16 @@ export function usePrescriptionForm() {
   });
 
   // Doctor Selector State
+  const urlDoctorRef = useRef<string>('');
   const [selectedDoctorName, setSelectedDoctorName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       try {
         const p = new URLSearchParams(window.location.search);
         const qDoc = p.get('doctorName') || p.get('doctor') || p.get('doc');
-        if (qDoc) return qDoc;
+        if (qDoc) {
+          urlDoctorRef.current = qDoc;
+          return qDoc;
+        }
         const savedDoc = localStorage.getItem('cortex_active_doctor');
         if (savedDoc) return savedDoc;
       } catch {}
@@ -307,8 +316,7 @@ export function usePrescriptionForm() {
       try {
         const p = new URLSearchParams(window.location.search);
         const qDoc = p.get('doctorName') || p.get('doctor') || p.get('doc') || localStorage.getItem('cortex_active_doctor') || 'Dr. Vipeen Raut';
-        const isGynae = qDoc.toLowerCase().includes('shilpa') || qDoc.toLowerCase().includes('shillpa');
-        return isGynae ? 200 : 400;
+        return resolveDoctorFeeConfig(qDoc).firstVisit;
       } catch {}
     }
     return 400;
@@ -340,6 +348,7 @@ export function usePrescriptionForm() {
   // Complaints & Findings
   const [complaintsList, setComplaintsList] = useState<any[]>([]);
   const [findingsText, setFindingsText] = useState('');
+  const [obstetricHistory, setObstetricHistory] = useState('');
 
   // Vitals State
   const [bpSystolic, setBpSystolic] = useState('');
@@ -708,10 +717,25 @@ export function usePrescriptionForm() {
   const [showDraftBanner, setShowDraftBanner] = useState(false);
   const isInitialDraftMount = useRef(true);
 
-  // Sync draft on patient change or storage updates
+  // Sync draft on patient change or storage updates (never leak another patient's draft onto an identified patient)
   useEffect(() => {
     const pKey = getPatientKey(formData);
-    const existing = getPrescriptionDraft(pKey) || getActivePrescriptionDraft();
+    const hasPatientIdentity = Boolean(
+      formData.phoneNumber?.trim() ||
+      formData.reference_number?.trim() ||
+      formData.patientName?.trim() ||
+      patientReferenceNumber ||
+      opdVisitId
+    );
+    let existing = getPrescriptionDraft(pKey);
+    if (!existing && !hasPatientIdentity) {
+      existing = getActivePrescriptionDraft();
+    }
+    const lockedRef = (formData.reference_number || patientReferenceNumber || '').trim().toUpperCase().replace(/^CH/i, 'CRX');
+    const draftRef = (existing?.reference_number || '').trim().toUpperCase().replace(/^CH/i, 'CRX');
+    if (existing && lockedRef && draftRef && lockedRef !== draftRef) {
+      existing = null;
+    }
     setAllDrafts(getAllPrescriptionDraftsIndex());
     if (existing) {
       setCurrentDraft(existing);
@@ -723,7 +747,7 @@ export function usePrescriptionForm() {
       setCurrentDraft(null);
       setShowDraftBanner(false);
     }
-  }, [formData.phoneNumber, formData.reference_number, formData.patientName]);
+  }, [formData.phoneNumber, formData.reference_number, formData.patientName, patientReferenceNumber, opdVisitId]);
 
   // Listen for draft events from other components/tabs
   useEffect(() => {
@@ -760,6 +784,7 @@ export function usePrescriptionForm() {
       complaintsList,
       diagnosesList,
       findingsText,
+      obstetricHistory,
       medicines,
       advice: formData.advice || '',
       procedureAdvice,
@@ -810,6 +835,7 @@ export function usePrescriptionForm() {
     complaintsList,
     diagnosesList,
     findingsText,
+    obstetricHistory,
     medicines,
     procedureAdvice,
     drNotes,
@@ -844,32 +870,38 @@ export function usePrescriptionForm() {
     todayDate,
   ]);
 
-  // Restore draft handler
+  // Restore draft handler (preserve locked patient reference_number and OPD/URL doctor)
   const restoreDraft = useCallback((draft: PrescriptionDraftData) => {
     if (!draft) return;
     setFormData((prev) => ({
       ...prev,
-      patientName: draft.patientName || prev.patientName,
-      phoneNumber: draft.phoneNumber || prev.phoneNumber,
-      age: draft.age || prev.age,
-      sex: draft.sex || prev.sex,
-      email: draft.email || prev.email,
-      reference_number: draft.reference_number || prev.reference_number,
-      token: draft.token || prev.token,
-      date: draft.date || prev.date,
+      patientName: prev.patientName || draft.patientName || '',
+      phoneNumber: prev.phoneNumber || draft.phoneNumber || '',
+      age: prev.age || draft.age || '',
+      sex: prev.sex || draft.sex || 'Male',
+      email: prev.email || draft.email || '',
+      reference_number: prev.reference_number || patientReferenceNumber || draft.reference_number || '',
+      token: prev.token || draft.token || '',
+      date: prev.date || draft.date || '',
       followupDate: draft.followupDate || prev.followupDate,
       advice: draft.advice !== undefined ? draft.advice : prev.advice,
       de: (draft.diagnosesList && draft.diagnosesList[0]?.diagnosis) || prev.de,
       cc: (draft.complaintsList && draft.complaintsList[0]?.complaint) || prev.cc,
     }));
 
-    if (draft.selectedDoctorName) setSelectedDoctorName(draft.selectedDoctorName);
+    if (!patientReferenceNumber && !formData.reference_number && draft.reference_number) {
+      setPatientReferenceNumber(draft.reference_number);
+    }
+    if (draft.selectedDoctorName && !opdVisitId && !urlDoctorRef.current) {
+      setSelectedDoctorName(draft.selectedDoctorName);
+    }
     if (draft.isNewPatient !== undefined) setIsNewPatient(draft.isNewPatient);
     if (draft.consultationCharge !== undefined) setConsultationCharge(draft.consultationCharge);
 
     if (Array.isArray(draft.complaintsList)) setComplaintsList(draft.complaintsList);
     if (Array.isArray(draft.diagnosesList)) setDiagnosesList(draft.diagnosesList);
     if (draft.findingsText !== undefined) setFindingsText(draft.findingsText);
+    setObstetricHistory(draft.obstetricHistory || '');
     if (Array.isArray(draft.medicines)) setMedicines(draft.medicines);
     if (draft.procedureAdvice !== undefined) setProcedureAdvice(draft.procedureAdvice);
     if (draft.drNotes !== undefined) setDrNotes(draft.drNotes);
@@ -938,6 +970,7 @@ export function usePrescriptionForm() {
       diagnosesList,
       advice: formData.advice,
       findingsText,
+      obstetricHistory,
       drNotes,
       quickNotes,
       procedureAdvice,
@@ -974,6 +1007,7 @@ export function usePrescriptionForm() {
         complaintsList,
         diagnosesList,
         findingsText,
+        obstetricHistory,
         medicines,
         advice: formData.advice || '',
         procedureAdvice,
@@ -1026,6 +1060,7 @@ export function usePrescriptionForm() {
     complaintsList,
     diagnosesList,
     findingsText,
+    obstetricHistory,
     medicines,
     procedureAdvice,
     drNotes,
@@ -1210,6 +1245,7 @@ export function usePrescriptionForm() {
     (pastRx: any, isGynaeAutoFill: boolean = false) => {
       if (!pastRx) return;
       setPreviousPrescription(pastRx);
+      setObstetricHistory(pastRx.obstetric_history || '');
 
       // CRITICAL: Always treat loaded past records as a BRAND NEW prescription for TODAY!
       // Never overwrite the previous prescription document in the database.
@@ -1298,11 +1334,12 @@ export function usePrescriptionForm() {
       }
 
       setIsNewPatient(false);
-      setConsultationCharge(200);
+      const feeConfig = resolveDoctorFeeConfig(pastRx.doctor_name || selectedDoctorName, liveDoctorsRef.current);
+      setConsultationCharge(feeConfig.followupVisit);
 
       const visitDateStr = pastRx.prescription_date || 'past consultation';
       if (isGynaeAutoFill) {
-        showTemplateToast(`Gynae Repeat Visit: Loaded previous prescription into new visit (${todayDate})`);
+        showTemplateToast(`Repeat Visit: Loaded previous prescription into new visit (${todayDate})`);
       } else {
         showTemplateToast(`Loaded records from visit (${visitDateStr}) into new active prescription!`);
       }
@@ -1342,6 +1379,7 @@ export function usePrescriptionForm() {
 
       const rxId = String(targetVisit.id || targetVisit._id || '');
       setPreviousPrescription(targetVisit);
+      setObstetricHistory(targetVisit.obstetric_history || '');
       setIsEditMode(true);
       setPrescriptionId(rxId);
       setOpdVisitId(targetVisit.opd_visit_id || null);
@@ -1505,6 +1543,16 @@ export function usePrescriptionForm() {
     }
   }, [getEffectivePreviousRx, showTemplateToast]);
 
+  const restorePreviousObstetricHistory = useCallback(() => {
+    const prev = pastVisitsList.find((visit) => visit?.obstetric_history) || previousPrescription;
+    if (!prev?.obstetric_history) {
+      showTemplateToast('No obstetric history found in the previous prescription.');
+      return;
+    }
+    setObstetricHistory(prev.obstetric_history);
+    showTemplateToast('Restored obstetric history from the previous visit.');
+  }, [pastVisitsList, previousPrescription, showTemplateToast]);
+
   const restorePreviousVitals = useCallback(() => {
     const prev = getEffectivePreviousRx();
     if (!prev) {
@@ -1643,6 +1691,7 @@ export function usePrescriptionForm() {
         setMedicines(JSON.parse(JSON.stringify(tmpl.medicines)));
       }
 
+      if (tmpl.obstetric_history) setObstetricHistory(tmpl.obstetric_history);
       if (tmpl.advice) setFormData((prev) => ({ ...prev, advice: tmpl.advice! }));
       if (tmpl.dr_notes) setDrNotes(tmpl.dr_notes);
       if (tmpl.quick_notes) setQuickNotes(tmpl.quick_notes);
@@ -1692,6 +1741,7 @@ export function usePrescriptionForm() {
         duration: c.duration,
       })),
       findings: findingsText,
+      obstetric_history: obstetricHistory,
       medicines: medicines,
       advice: formData.advice,
       dr_notes: drNotes,
@@ -1726,19 +1776,31 @@ export function usePrescriptionForm() {
     const phoneNumber = e.target.value;
     setFormData((prev) => ({ ...prev, phoneNumber }));
 
+    // Never overwrite an already-locked patient UHID or OPD visit via phone lookup.
+    const lockedRef = (formData.reference_number || patientReferenceNumber || '').trim();
+    if (opdVisitId || lockedRef) {
+      return;
+    }
+
     if (phoneNumber.length === 10) {
       try {
-        const existingPatient = await getPatientByPhoneNumber(phoneNumber);
-        if (existingPatient) {
+        const enteredName = formData.patientName?.trim() || '';
+        const existingPatient = await getPatientByPhoneNumber(phoneNumber, enteredName || undefined);
+        const norm = (s: string) => s.trim().toLowerCase().replace(/^(mr|mrs|ms|miss|dr|smt|shri)\.?\s+/i, '').replace(/\s+/g, ' ');
+        const nameCompatible =
+          !enteredName ||
+          !existingPatient?.name ||
+          norm(enteredName) === norm(existingPatient.name);
+        if (existingPatient && nameCompatible) {
           setFormData((prev) => ({
             ...prev,
-            patientName: existingPatient.name || prev.patientName,
-            age: existingPatient.age ? existingPatient.age.toString() : prev.age,
-            sex: existingPatient.sex || prev.sex,
-            reference_number: existingPatient.reference_number || prev.reference_number,
+            patientName: prev.patientName || existingPatient.name,
+            age: prev.age || (existingPatient.age ? existingPatient.age.toString() : ''),
+            sex: prev.patientName ? prev.sex : (existingPatient.sex || prev.sex),
+            reference_number: prev.reference_number || existingPatient.reference_number,
             email: (existingPatient as any).email || prev.email || '',
           }));
-          if (existingPatient.reference_number) {
+          if (existingPatient.reference_number && !patientReferenceNumber) {
             setPatientReferenceNumber(existingPatient.reference_number);
           }
           setIsNewPatient(false);
@@ -1893,6 +1955,7 @@ export function usePrescriptionForm() {
         investigation: allInvestigations || undefined,
         diagnosis: allDiagnoses,
         findings: allFindings || undefined,
+        obstetric_history: obstetricHistory || undefined,
         oral_exam_notes: allFindings || undefined,
         dr_notes: drNotes || undefined,
         medicines: medicinesWithQuantity,
@@ -1946,7 +2009,13 @@ export function usePrescriptionForm() {
           doctorName: selectedDoctorName || 'Dr. Vipeen Raut',
           date: formData.date,
           diagnosis: allDiagnoses,
-        }).catch((err) => console.warn('Could not send prescription WhatsApp link:', err));
+        })
+          .then((res) => {
+            if (!res?.success) {
+              console.warn('Could not send prescription WhatsApp link:', res?.error);
+            }
+          })
+          .catch((err) => console.warn('Could not send prescription WhatsApp link:', err));
       }
 
       if (!options.skipOperationalSideEffects) {
@@ -1975,6 +2044,7 @@ export function usePrescriptionForm() {
           JSON.stringify({
             ...prescriptionData,
             findings: findingsText,
+            obstetric_history: obstetricHistory,
             dr_notes: drNotes,
             quick_notes: quickNotes,
             procedure_advice: procedureAdvice,
@@ -2086,6 +2156,7 @@ export function usePrescriptionForm() {
       diagnosis: allDiagnoses,
       medicalHistory: formData.mh,
       findings: findingsText || (formData as any).findings,
+      obstetric_history: obstetricHistory,
       advice: allAdvice,
       dietExercise: dietExercise,
       investigation: allInvestigations,
@@ -2130,6 +2201,68 @@ export function usePrescriptionForm() {
     gestationalDays,
   ]);
 
+  const handleSendWhatsAppPrescription = async (
+    overridePhone?: string,
+    overridePrescriptionId?: string,
+    overrideMeta?: { patientName?: string; doctorName?: string; date?: string; diagnosis?: string }
+  ): Promise<{ success: boolean; error?: string }> => {
+    const rawPhone = (typeof overridePhone === 'string' ? overridePhone : formData.phoneNumber || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      const msg = 'Please enter a valid 10-digit patient WhatsApp number first.';
+      showTemplateToast(`Failed: ${msg}`);
+      return { success: false, error: msg };
+    }
+
+    setSendingWhatsApp(true);
+    try {
+      let rxId =
+        overridePrescriptionId && overridePrescriptionId !== 'undefined' && overridePrescriptionId !== 'null'
+          ? String(overridePrescriptionId)
+          : prescriptionId && prescriptionId !== 'undefined' && prescriptionId !== 'null'
+          ? String(prescriptionId)
+          : '';
+      if (!rxId) {
+        const saved = await savePrescriptionToDatabase({ skipWhatsApp: true });
+        rxId = saved?.id ? String(saved.id) : '';
+      }
+      if (!rxId) {
+        const msg = 'Could not save prescription before sending to WhatsApp.';
+        showTemplateToast(`Failed: ${msg}`);
+        return { success: false, error: msg };
+      }
+
+      const diagStr =
+        overrideMeta?.diagnosis ??
+        (formData.de ||
+          (diagnosesList && diagnosesList.length > 0
+            ? diagnosesList.map((d) => d.diagnosis).filter(Boolean).join(', ')
+            : ''));
+
+      const res = await sendPrescriptionOnWhatsApp({
+        phoneNumber: rawPhone,
+        patientName: overrideMeta?.patientName || formData.patientName || 'Patient',
+        prescriptionId: rxId,
+        doctorName: overrideMeta?.doctorName || selectedDoctorName || 'Dr. Vipeen Raut',
+        date: overrideMeta?.date || formData.date,
+        diagnosis: diagStr || undefined,
+      });
+
+      if (res.success) {
+        showTemplateToast(`Prescription sent on WhatsApp to ${rawPhone}!`);
+      } else {
+        showTemplateToast(`Failed: ${res.error || 'Could not send WhatsApp prescription.'}`);
+      }
+      return res;
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to send WhatsApp prescription';
+      showTemplateToast(`Failed: ${msg}`);
+      return { success: false, error: msg };
+    } finally {
+      setSendingWhatsApp(false);
+    }
+  };
+
   const handleOpenEmailModal = (targetVisit?: any) => {
     if (targetVisit) {
       const diagStr = Array.isArray(targetVisit.diagnoses)
@@ -2144,6 +2277,7 @@ export function usePrescriptionForm() {
       const adviceStr = [targetVisit.advice, targetVisit.procedure_advice].filter(Boolean).join('\n');
 
       setEmailModalCustomData({
+        prescriptionId: String(targetVisit.id || targetVisit._id || ''),
         patientName: targetVisit.patient_name || targetVisit.patientName || formData.patientName,
         phoneNumber: targetVisit.phone_number || targetVisit.phoneNumber || formData.phoneNumber,
         email: targetVisit.patient_email || targetVisit.email || (formData as any).email || '',
@@ -2156,6 +2290,7 @@ export function usePrescriptionForm() {
         diagnosis: diagStr,
         medicalHistory: targetVisit.medical_history || targetVisit.mh || '',
         findings: targetVisit.findings || '',
+        obstetric_history: targetVisit.obstetric_history || '',
         advice: adviceStr,
         dietExercise: targetVisit.diet_exercise || '',
         investigation: testsStr,
@@ -2254,6 +2389,7 @@ export function usePrescriptionForm() {
       chief_complaint: allComplaints,
       medical_history: formData.mh,
       findings: allFindings,
+      obstetric_history: obstetricHistory || undefined,
       clinical_findings: allFindings,
       investigation: allInvestigations,
       diagnosis: allDiagnoses,
@@ -2456,8 +2592,8 @@ export function usePrescriptionForm() {
         if (qOpdId) setOpdVisitId(qOpdId);
         if (qDoctor) {
           setSelectedDoctorName(qDoctor);
-          const isGynae = qDoctor.toLowerCase().includes('shilpa') || qDoctor.toLowerCase().includes('shillpa');
-          setConsultationCharge(isGynae ? 200 : 400);
+          const feeConfig = resolveDoctorFeeConfig(qDoctor, liveDoctorsRef.current);
+          setConsultationCharge(feeConfig.firstVisit);
         }
 
         if (qId) {
@@ -2487,25 +2623,37 @@ export function usePrescriptionForm() {
               setOpdVisitId(existing.opd_visit_id || qOpdId || null);
               await restoreProcedureData(existing);
             }
-            if (existing.doctor_name) setSelectedDoctorName(existing.doctor_name);
-            let patientEmail = (existing as any).email || '';
-            if (!patientEmail && existing.phone_number) {
-              try {
-                const pat = await getPatientByPhoneNumber(existing.phone_number, existing.patient_name);
-                if (pat?.email) {
-                  patientEmail = pat.email;
-                }
-              } catch {}
+            if (existing.doctor_name && !(qOpdId && qDoctor)) {
+              setSelectedDoctorName(existing.doctor_name);
             }
+            let patientEmail = (existing as any).email || '';
+            let latestPatientName = existing.patient_name || '';
+            let latestPatientAge = existing.age ? String(existing.age) : '';
+            let latestPatientSex: any = existing.sex || 'Male';
+            let latestPatientPhone = existing.phone_number || '';
+            try {
+              const pat = existing.reference_number
+                ? await getPatientByReference(existing.reference_number)
+                : existing.phone_number
+                  ? await getPatientByPhoneNumber(existing.phone_number, existing.patient_name)
+                  : null;
+              if (pat) {
+                if (pat.name) latestPatientName = pat.name;
+                if (pat.age && Number(pat.age) > 0) latestPatientAge = String(pat.age);
+                if (pat.sex) latestPatientSex = pat.sex;
+                if (pat.phone_number) latestPatientPhone = pat.phone_number;
+                if (pat.email) patientEmail = pat.email;
+              }
+            } catch {}
             if (existing.reference_number) {
               setPatientReferenceNumber(existing.reference_number);
             }
             setFormData({
-              patientName: existing.patient_name || '',
+              patientName: latestPatientName,
               email: patientEmail,
-              age: existing.age ? String(existing.age) : '',
-              sex: existing.sex || 'Male',
-              phoneNumber: existing.phone_number || '',
+              age: latestPatientAge,
+              sex: latestPatientSex,
+              phoneNumber: latestPatientPhone,
               date: isEditingVisit ? (existing.prescription_date || todayDate) : todayDate,
               cc: existing.chief_complaint || '',
               mh: existing.medical_history || '',
@@ -2519,6 +2667,7 @@ export function usePrescriptionForm() {
             if (existingFindings) {
               setFindingsText(existingFindings);
             }
+            setObstetricHistory((existing as any).obstetric_history || '');
             if (existing.dr_notes) {
               setDrNotes(existing.dr_notes);
             }
@@ -2615,20 +2764,28 @@ export function usePrescriptionForm() {
 
           const isGynaeDoc = (qDoctor || selectedDoctorName || '').toLowerCase().includes('shilpa') || (qDoctor || selectedDoctorName || '').toLowerCase().includes('shillpa');
 
+          const effectiveDocForFee = qDoctor || selectedDoctorName || 'Dr. Vipeen Raut';
           let patientRef = qReference;
+          let resolvedPatient: any = null;
           if (qReference) {
             try {
               const existingPatient = await getPatientByReference(qReference);
               if (existingPatient) {
+                resolvedPatient = existingPatient;
                 setIsNewPatient(false);
-                setConsultationCharge(200);
-                if (existingPatient.email) {
-                  setFormData((prev) => ({ ...prev, email: existingPatient.email }));
-                }
+                setConsultationCharge(resolveDoctorFeeConfig(effectiveDocForFee, liveDoctorsRef.current).followupVisit);
+                setFormData((prev) => ({
+                  ...prev,
+                  patientName: existingPatient.name || prev.patientName,
+                  phoneNumber: existingPatient.phone_number || prev.phoneNumber,
+                  age: existingPatient.age && Number(existingPatient.age) > 0 ? String(existingPatient.age) : prev.age,
+                  sex: (existingPatient.sex as any) || prev.sex,
+                  email: existingPatient.email || prev.email || '',
+                  reference_number: existingPatient.reference_number || prev.reference_number,
+                }));
                 if (existingPatient.reference_number) {
                   patientRef = existingPatient.reference_number;
                   setPatientReferenceNumber(existingPatient.reference_number);
-                  setFormData((prev) => ({ ...prev, reference_number: existingPatient.reference_number }));
                 }
               }
             } catch (e) {
@@ -2638,15 +2795,21 @@ export function usePrescriptionForm() {
             try {
               const existingPatient = await getPatientByPhoneNumber(qPhone, qName || undefined);
               if (existingPatient) {
+                resolvedPatient = existingPatient;
                 setIsNewPatient(false);
-                setConsultationCharge(200);
-                if (existingPatient.email) {
-                  setFormData((prev) => ({ ...prev, email: existingPatient.email }));
-                }
+                setConsultationCharge(resolveDoctorFeeConfig(effectiveDocForFee, liveDoctorsRef.current).followupVisit);
+                setFormData((prev) => ({
+                  ...prev,
+                  patientName: existingPatient.name || prev.patientName,
+                  phoneNumber: existingPatient.phone_number || prev.phoneNumber,
+                  age: existingPatient.age && Number(existingPatient.age) > 0 ? String(existingPatient.age) : prev.age,
+                  sex: (existingPatient.sex as any) || prev.sex,
+                  email: existingPatient.email || prev.email || '',
+                  reference_number: existingPatient.reference_number || prev.reference_number,
+                }));
                 if (existingPatient.reference_number) {
                   patientRef = existingPatient.reference_number;
                   setPatientReferenceNumber(existingPatient.reference_number);
-                  setFormData((prev) => ({ ...prev, reference_number: existingPatient.reference_number }));
                 }
               }
             } catch (e) {
@@ -2658,15 +2821,17 @@ export function usePrescriptionForm() {
           try {
             const pastRxList = await getAllPrescriptionsForPatient(
               patientRef || qReference || undefined,
-              qPhone || undefined,
-              qName || undefined
+              resolvedPatient?.phone_number || qPhone || undefined,
+              resolvedPatient?.name || qName || undefined
             );
             if (pastRxList && pastRxList.length > 0) {
               setPastVisitsList(pastRxList);
               setSelectedPastVisit(pastRxList[0]);
               setPreviousPrescription(pastRxList[0]);
               setIsNewPatient(false);
-              setConsultationCharge(200);
+              setConsultationCharge(
+                resolveDoctorFeeConfig(qDoctor || pastRxList[0]?.doctor_name || selectedDoctorName, liveDoctorsRef.current).followupVisit
+              );
 
               // Pre-fill latest past prescription into form with today's date in background
               handleLoadPastPrescription(pastRxList[0], true);
@@ -2719,6 +2884,7 @@ export function usePrescriptionForm() {
     // Doctors
     selectedDoctorName,
     availableDoctors,
+    liveDoctors,
     handleDoctorSelect,
     includeSignature,
     setIncludeSignature,
@@ -2762,6 +2928,8 @@ export function usePrescriptionForm() {
     setComplaintsList,
     findingsText,
     setFindingsText,
+    obstetricHistory,
+    setObstetricHistory,
 
     // Vitals
     bpSystolic,
@@ -2883,6 +3051,8 @@ export function usePrescriptionForm() {
     emailSuccessPrompt,
     setEmailSuccessPrompt,
     handleOpenEmailModal,
+    handleSendWhatsAppPrescription,
+    sendingWhatsApp,
     getEmailModalData,
 
     // Actions & Handlers
@@ -2915,6 +3085,7 @@ export function usePrescriptionForm() {
     restorePreviousDiagnosis,
     restorePreviousComplaints,
     restorePreviousFindings,
+    restorePreviousObstetricHistory,
     restorePreviousVitals,
     restorePreviousMedicines,
     restorePreviousClinicalNote,

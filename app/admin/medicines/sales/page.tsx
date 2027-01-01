@@ -14,8 +14,8 @@ import {
   Stethoscope, 
   ReceiptText 
 } from 'lucide-react';
-import { ConvexHttpClient } from "convex/browser";
-import { api } from "@/convex/_generated/api";
+import { ConvexHttpClient } from "@/lib/backend/browser";
+import { api } from "@/lib/backend/api";
 import { useIsAdmin } from '@/hooks/use-is-admin';
 import { hospitalConfig } from '@/config/hospital';
 import { getDoctorBadgeStyle } from '@/lib/doctorColors';

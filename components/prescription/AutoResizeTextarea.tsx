@@ -25,6 +25,8 @@ export interface AutoResizeTextareaProps
   sectionTitle?: string;
   category?: string;
   onApplyTemplate?: (templateData: any) => void;
+  fetchDynamicSuggestions?: (query?: string) => Promise<string[]>;
+  onCommitValue?: (value: string) => void;
   showSaveButton?: boolean;
 }
 
@@ -45,6 +47,8 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
       sectionTitle,
       category,
       onApplyTemplate,
+      fetchDynamicSuggestions,
+      onCommitValue,
       showSaveButton = true,
       ...props
     },
@@ -56,6 +60,7 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
     useImperativeHandle(ref, () => internalRef.current as HTMLTextAreaElement);
 
     const [allTemplates, setAllTemplates] = useState<ClinicalSectionPreset[]>([]);
+    const [dynamicSuggestions, setDynamicSuggestions] = useState<string[]>([]);
     const [matchingSuggestions, setMatchingSuggestions] = useState<ClinicalSectionPreset[]>([]);
     const [showSuggestions, setShowSuggestions] = useState(false);
     const [highlightedIndex, setHighlightedIndex] = useState(-1);
@@ -98,33 +103,49 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
       }
     }, [sectionKey, loadTemplates]);
 
-    // Filter templates as user types
+    // Debounced dynamic suggestions fetch (history / catalog)
     useEffect(() => {
-      if (!sectionKey || allTemplates.length === 0 || !isFocused) {
+      if (!fetchDynamicSuggestions || !isFocused) return;
+      const strVal = String(value || '');
+      const lines = strVal.split('\n');
+      const lastLine = lines[lines.length - 1].trim();
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        fetchDynamicSuggestions(lastLine)
+          .then((res) => {
+            if (!cancelled && Array.isArray(res)) {
+              setDynamicSuggestions(res);
+            }
+          })
+          .catch(() => {});
+      }, lastLine.length === 0 ? 0 : 150);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }, [value, isFocused, fetchDynamicSuggestions]);
+
+    // Filter templates & dynamic suggestions as user focuses/types
+    useEffect(() => {
+      if (!isFocused || (!sectionKey && !fetchDynamicSuggestions)) {
         setMatchingSuggestions([]);
         return;
       }
 
       const strVal = String(value || '');
       const trimmed = strVal.trim();
-      if (!trimmed) {
-        setMatchingSuggestions([]);
-        setShowSuggestions(false);
-        return;
-      }
-
-      // Check against current active line or full text
       const lines = strVal.split('\n');
       const lastLine = lines[lines.length - 1].trim();
-      const query = (lastLine.length >= 2 ? lastLine : trimmed).toLowerCase();
+      const query = (lastLine || trimmed).toLowerCase();
 
-      if (query.length < 2) {
+      if (!fetchDynamicSuggestions && query.length < 2) {
         setMatchingSuggestions([]);
         setShowSuggestions(false);
         return;
       }
 
-      const filtered = allTemplates.filter((t) => {
+      const filteredTemplates = allTemplates.filter((t) => {
+        if (!query) return true;
         const nameMatch = t.name.toLowerCase().includes(query);
         const dataStr =
           typeof t.data === 'string'
@@ -132,14 +153,45 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
             : Array.isArray(t.data)
             ? t.data.map((x: any) => (x.name || x.complaint || JSON.stringify(x)).toLowerCase()).join(' ')
             : JSON.stringify(t.data).toLowerCase();
-        const contentMatch = dataStr.includes(query);
-        return nameMatch || contentMatch;
+        return nameMatch || dataStr.includes(query);
       });
 
-      setMatchingSuggestions(filtered.slice(0, 6));
-      setShowSuggestions(filtered.length > 0);
-      setHighlightedIndex(filtered.length > 0 ? 0 : -1);
-    }, [value, sectionKey, allTemplates, isFocused]);
+      const merged: ClinicalSectionPreset[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (item: ClinicalSectionPreset) => {
+        const raw =
+          typeof item.data === 'string'
+            ? item.data
+            : Array.isArray(item.data)
+            ? item.data.map((x: any) => x.name || x.complaint || JSON.stringify(x)).join(', ')
+            : JSON.stringify(item.data);
+        const key = `${item.name}|${raw}`.trim().toLowerCase();
+        const dataKey = raw.trim().toLowerCase();
+        if (!dataKey || seen.has(dataKey) || seen.has(key)) return;
+        seen.add(dataKey);
+        seen.add(key);
+        merged.push(item);
+      };
+
+      for (const s of dynamicSuggestions) {
+        const clean = s.trim();
+        if (!clean) continue;
+        if (!query || clean.toLowerCase().includes(query)) {
+          pushUnique({
+            id: `dyn-${clean}`,
+            name: clean,
+            data: clean,
+            category: 'History',
+          });
+        }
+      }
+      filteredTemplates.forEach(pushUnique);
+
+      const finalItems = merged.slice(0, fetchDynamicSuggestions ? 10 : 6);
+      setMatchingSuggestions(finalItems);
+      setShowSuggestions(finalItems.length > 0);
+      setHighlightedIndex(finalItems.length > 0 ? 0 : -1);
+    }, [value, sectionKey, allTemplates, dynamicSuggestions, isFocused, fetchDynamicSuggestions]);
 
     // Click outside listener
     useEffect(() => {
@@ -159,27 +211,36 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
 
     // Apply template suggestion
     const handleSelectSuggestion = (item: ClinicalSectionPreset) => {
-      if (onApplyTemplate) {
-        onApplyTemplate(item.data);
-      } else {
-        const textToInsert =
-          typeof item.data === 'string'
-            ? item.data
-            : Array.isArray(item.data)
-            ? item.data.map((x: any) => x.name || x.complaint || JSON.stringify(x)).join(', ')
-            : JSON.stringify(item.data);
+      const rawText =
+        typeof item.data === 'string'
+          ? item.data
+          : Array.isArray(item.data)
+          ? item.data.map((x: any) => x.name || x.complaint || JSON.stringify(x)).join(', ')
+          : JSON.stringify(item.data);
 
+      const curVal = String(value || '');
+      const lines = curVal.split('\n');
+      const shouldReplaceLastLine =
+        lines.length > 1 && !rawText.includes('\n');
+      const finalText = shouldReplaceLastLine
+        ? [...lines.slice(0, -1), rawText.trim()].join('\n')
+        : rawText.trim();
+
+      if (onApplyTemplate) {
+        onApplyTemplate(shouldReplaceLastLine ? finalText : item.data);
+      } else {
         if (internalRef.current) {
           const nativeSetter = Object.getOwnPropertyDescriptor(
             window.HTMLTextAreaElement.prototype,
             'value'
           )?.set;
-          nativeSetter?.call(internalRef.current, textToInsert);
+          nativeSetter?.call(internalRef.current, finalText);
           const ev = new Event('input', { bubbles: true });
           internalRef.current.dispatchEvent(ev);
         }
       }
 
+      onCommitValue?.(finalText);
       setShowSuggestions(false);
       showToast(`Applied "${cleanTemplateName(item.name)}"`);
     };
@@ -266,6 +327,10 @@ export const AutoResizeTextarea = forwardRef<HTMLTextAreaElement, AutoResizeText
           }}
           onBlur={(e) => {
             setIsFocused(false);
+            const cur = String(e.currentTarget.value || '').trim();
+            if (cur.length >= 2) {
+              onCommitValue?.(cur);
+            }
             if (onBlur) onBlur(e);
           }}
           onInput={(e) => {

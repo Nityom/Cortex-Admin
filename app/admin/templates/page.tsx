@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { useQuery, useMutation } from 'convex/react';
-import { api } from '@/convex/_generated/api';
+import { useQuery, useMutation } from "@/lib/backend/react";
+import { api } from "@/lib/backend/api";
 import { getTimingFromDosage } from '@/lib/prescriptionUtils';
 import {
   getAllTemplates,

@@ -16,6 +16,8 @@ import type * as clinical_templates from "../clinical_templates.js";
 import type * as consumables from "../consumables.js";
 import type * as doctors from "../doctors.js";
 import type * as email from "../email.js";
+import type * as hostingerBackfill from "../hostingerBackfill.js";
+import type * as hostingerSync from "../hostingerSync.js";
 import type * as http from "../http.js";
 import type * as inventory from "../inventory.js";
 import type * as inventory_sales from "../inventory_sales.js";
@@ -50,6 +52,8 @@ declare const fullApi: ApiFromModules<{
   consumables: typeof consumables;
   doctors: typeof doctors;
   email: typeof email;
+  hostingerBackfill: typeof hostingerBackfill;
+  hostingerSync: typeof hostingerSync;
   http: typeof http;
   inventory: typeof inventory;
   inventory_sales: typeof inventory_sales;

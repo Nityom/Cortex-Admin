@@ -1,6 +1,6 @@
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 import {
   ReviewRecord,
   PatientRecall,

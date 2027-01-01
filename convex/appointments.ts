@@ -1,6 +1,9 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { adjustDailyAppointmentCount } from "./appointmentCounts";
+import { isExternalAppointment } from "./hostingerSync";
+import { syncPatientFromAppointmentUpdate } from "./patients";
 
 /** One-time migration – run via: npx convex run appointments:migrateFields */
 export const migrateFields = mutation({
@@ -96,6 +99,13 @@ export const create = mutation({
       updated_at: now,
     });
     await adjustDailyAppointmentCount(ctx, args.date, 1);
+    if (isExternalAppointment(args)) {
+      await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+        type: "appointment",
+        action: "upsert",
+        id: String(appointmentId),
+      });
+    }
     return appointmentId;
   },
 });
@@ -197,6 +207,7 @@ export const update = mutation({
     name: v.optional(v.string()),
     phone: v.optional(v.string()),
     age: v.optional(v.union(v.string(), v.number())),
+    sex: v.optional(v.union(v.literal("Male"), v.literal("Female"), v.literal("Other"))),
     address: v.optional(v.string()),
     date: v.optional(v.string()),
     time: v.optional(v.string()),
@@ -210,7 +221,7 @@ export const update = mutation({
     is_offline: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const { id, ...updates } = args;
+    const { id, sex, ...updates } = args;
     const current = await ctx.db.get(id);
     if (!current) throw new Error("Appointment not found");
 
@@ -250,6 +261,42 @@ export const update = mutation({
       await adjustDailyAppointmentCount(ctx, current.date, -1);
       await adjustDailyAppointmentCount(ctx, updates.date, 1);
     }
+
+    const patientFieldsChanged =
+      updates.name !== undefined ||
+      updates.phone !== undefined ||
+      updates.age !== undefined ||
+      updates.address !== undefined ||
+      sex !== undefined ||
+      updates.doctor_name !== undefined ||
+      updates.time !== undefined;
+    if (patientFieldsChanged) {
+      await syncPatientFromAppointmentUpdate(ctx, {
+        appointmentId: String(id),
+        oldName: current.name,
+        oldPhone: current.phone,
+        name: updates.name,
+        phone: updates.phone,
+        age: updates.age !== undefined ? String(updates.age) : undefined,
+        sex,
+        address: updates.address,
+        doctor_name: updates.doctor_name,
+        time: updates.time,
+      });
+    }
+    if (
+      isExternalAppointment(current) ||
+      isExternalAppointment({
+        notes: updates.notes ?? current.notes,
+        is_offline: updates.is_offline ?? current.is_offline,
+      })
+    ) {
+      await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+        type: "appointment",
+        action: "upsert",
+        id: String(id),
+      });
+    }
     return id;
   },
 });
@@ -261,6 +308,13 @@ export const remove = mutation({
     await ctx.db.delete(args.id);
     if (existing?.date) {
       await adjustDailyAppointmentCount(ctx, existing.date, -1);
+    }
+    if (existing && isExternalAppointment(existing)) {
+      await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+        type: "appointment",
+        action: "remove",
+        id: String(args.id),
+      });
     }
   },
 });

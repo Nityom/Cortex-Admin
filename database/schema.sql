@@ -1,0 +1,868 @@
+-- Cortex Hospital / Svaasth-HMS MariaDB/MySQL Schema
+-- Mirrors all 38 tables from convex/schema.ts while preserving Convex _id and _creationTime
+-- Target: Hostinger u132569557_cortex_hms (MariaDB 12.x / MySQL 8+)
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+CREATE TABLE IF NOT EXISTS `users` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `email` VARCHAR(255) NOT NULL,
+  `password_hash` VARCHAR(255) NOT NULL,
+  `name` VARCHAR(255) NULL,
+  `role` VARCHAR(64) NULL,
+  `is_active` TINYINT(1) NULL DEFAULT 1,
+  `last_login_at` BIGINT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  UNIQUE KEY `idx_users_email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `auth_otp_sessions` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `email` VARCHAR(255) NOT NULL,
+  `otp_hash` VARCHAR(255) NOT NULL,
+  `expires_at` BIGINT NOT NULL,
+  `attempts` INT NOT NULL DEFAULT 0,
+  `max_attempts` INT NOT NULL DEFAULT 5,
+  `used` TINYINT(1) NOT NULL DEFAULT 0,
+  `purpose` VARCHAR(32) NOT NULL DEFAULT 'login',
+  `created_at` BIGINT NOT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_otp_email` (`email`),
+  KEY `idx_otp_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `password_reset_tokens` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `email` VARCHAR(255) NOT NULL,
+  `token_hash` VARCHAR(255) NOT NULL,
+  `expires_at` BIGINT NOT NULL,
+  `used` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` BIGINT NOT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_prt_token_hash` (`token_hash`),
+  KEY `idx_prt_email` (`email`),
+  KEY `idx_prt_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `auth_sessions` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `session_hash` VARCHAR(255) NOT NULL,
+  `expires_at` BIGINT NOT NULL,
+  `revoked` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` BIGINT NOT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_auth_session_hash` (`session_hash`),
+  KEY `idx_auth_session_expires` (`expires_at`),
+  KEY `idx_auth_session_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `patients` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `reference_number` VARCHAR(64) NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `name_lower` VARCHAR(255) NULL,
+  `age` VARCHAR(32) NOT NULL,
+  `sex` VARCHAR(16) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `address` TEXT NULL,
+  `email` VARCHAR(255) NULL,
+  `whatsapp_number` VARCHAR(64) NULL,
+  `identity_hash` VARCHAR(64) NULL,
+  `search_terms` MEDIUMTEXT NULL,
+  `last_visit_date` VARCHAR(32) NULL,
+  `previous_visit_date` VARCHAR(32) NULL,
+  `visit_dates_initialized` TINYINT(1) NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_patients_phone` (`phone_number`),
+  KEY `idx_patients_reference` (`reference_number`),
+  KEY `idx_patients_name_lower` (`name_lower`),
+  KEY `idx_patients_identity_hash` (`identity_hash`),
+  KEY `idx_patients_creation` (`_creationTime`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `patient_search` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_id` VARCHAR(64) NOT NULL,
+  `search_terms` MEDIUMTEXT NOT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_patient_search_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `prescriptions` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `age` VARCHAR(32) NOT NULL,
+  `sex` VARCHAR(16) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `email` VARCHAR(255) NULL,
+  `prescription_date` VARCHAR(32) NOT NULL,
+  `chief_complaint` TEXT NULL,
+  `medical_history` TEXT NULL,
+  `investigation` TEXT NULL,
+  `diagnosis` TEXT NULL,
+  `treatment_plan` LONGTEXT NULL,
+  `findings` TEXT NULL,
+  `obstetric_history` TEXT NULL,
+  `oral_exam_notes` TEXT NULL,
+  `selected_teeth` LONGTEXT NULL,
+  `medicines` LONGTEXT NULL,
+  `treatment_done` LONGTEXT NULL,
+  `advice` TEXT NULL,
+  `dr_notes` TEXT NULL,
+  `followup_date` VARCHAR(32) NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `vitals` LONGTEXT NULL,
+  `opd_visit_id` VARCHAR(128) NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_rx_phone` (`phone_number`),
+  KEY `idx_rx_date` (`prescription_date`),
+  KEY `idx_rx_patient_name` (`patient_name`),
+  KEY `idx_rx_reference` (`reference_number`),
+  KEY `idx_rx_ref_date` (`reference_number`, `prescription_date`),
+  KEY `idx_rx_phone_date` (`phone_number`, `prescription_date`),
+  KEY `idx_rx_opd_visit` (`opd_visit_id`),
+  KEY `idx_rx_creation` (`_creationTime`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `bills` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `prescription_id` VARCHAR(128) NOT NULL,
+  `patient_id` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NOT NULL,
+  `bill_number` VARCHAR(64) NULL,
+  `total_amount` DOUBLE NOT NULL,
+  `paid_amount` DOUBLE NOT NULL,
+  `balance_amount` DOUBLE NOT NULL,
+  `payment_status` VARCHAR(16) NOT NULL,
+  `items` LONGTEXT NULL,
+  `notes` TEXT NULL,
+  `discount_percent` DOUBLE NULL,
+  `discount_amount` DOUBLE NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_bills_prescription` (`prescription_id`),
+  KEY `idx_bills_patient` (`patient_id`),
+  KEY `idx_bills_reference` (`reference_number`),
+  KEY `idx_bills_status` (`payment_status`),
+  KEY `idx_bills_creation` (`_creationTime`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `medicines` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `composition` TEXT NULL,
+  `description` TEXT NULL,
+  `quantity` DOUBLE NULL,
+  `rate` DOUBLE NULL,
+  `cost_price` DOUBLE NULL,
+  `selling_price` DOUBLE NULL,
+  `company` VARCHAR(255) NULL,
+  `low_stock_threshold` DOUBLE NULL,
+  `strips` DOUBLE NULL,
+  `quantity_per_strip` DOUBLE NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_medicines_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `inventory` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `description` TEXT NULL,
+  `quantity` DOUBLE NOT NULL DEFAULT 0,
+  `rate` DOUBLE NOT NULL DEFAULT 0,
+  `company` VARCHAR(255) NULL,
+  `is_consumable` TINYINT(1) NOT NULL DEFAULT 0,
+  `subdivision` VARCHAR(64) NULL,
+  `unit` VARCHAR(32) NULL,
+  `min_stock_level` DOUBLE NULL,
+  `enabled` TINYINT(1) NULL,
+  `deduction_qty` DOUBLE NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_inventory_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `medicine_sales` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `medicine_id` VARCHAR(64) NULL,
+  `medicine_name` VARCHAR(255) NOT NULL,
+  `company` VARCHAR(255) NULL,
+  `quantity` DOUBLE NOT NULL,
+  `unit_price` DOUBLE NOT NULL,
+  `unit_cost` DOUBLE NULL,
+  `total_amount` DOUBLE NOT NULL,
+  `sale_date` VARCHAR(32) NOT NULL,
+  `prescription_id` VARCHAR(64) NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_med_sales_name` (`medicine_name`),
+  KEY `idx_med_sales_company` (`company`),
+  KEY `idx_med_sales_date` (`sale_date`),
+  KEY `idx_med_sales_rx` (`prescription_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `inventory_sales` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `inventory_id` VARCHAR(64) NULL,
+  `inventory_name` VARCHAR(255) NOT NULL,
+  `quantity` DOUBLE NOT NULL,
+  `rate` DOUBLE NOT NULL,
+  `total_amount` DOUBLE NOT NULL,
+  `notes` TEXT NULL,
+  `sale_date` VARCHAR(32) NOT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_inv_sales_date` (`sale_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `payment_transactions` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `bill_id` VARCHAR(64) NOT NULL,
+  `patient_id` VARCHAR(64) NOT NULL,
+  `amount` DOUBLE NOT NULL,
+  `payment_method` VARCHAR(64) NULL,
+  `payment_date` VARCHAR(64) NOT NULL,
+  `receipt_number` VARCHAR(128) NULL,
+  `notes` TEXT NULL,
+  `created_by` VARCHAR(255) NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_pay_tx_bill` (`bill_id`),
+  KEY `idx_pay_tx_patient` (`patient_id`),
+  KEY `idx_pay_tx_date` (`payment_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `payment_transaction_audit` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `bill_id` VARCHAR(64) NOT NULL,
+  `transaction_id` VARCHAR(64) NOT NULL,
+  `action` VARCHAR(32) NOT NULL,
+  `reason` TEXT NOT NULL,
+  `before_data` LONGTEXT NULL,
+  `after_data` LONGTEXT NULL,
+  `changed_at` BIGINT NOT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_pay_audit_bill` (`bill_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `appointments` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NULL,
+  `phone` VARCHAR(64) NULL,
+  `age` VARCHAR(32) NULL,
+  `address` TEXT NULL,
+  `date` VARCHAR(32) NULL,
+  `time` VARCHAR(32) NULL,
+  `dentalProblem` TEXT NULL,
+  `full_name` VARCHAR(255) NULL,
+  `appointment_date` VARCHAR(32) NULL,
+  `appointment_time` VARCHAR(32) NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `duration_minutes` INT NULL,
+  `dental_problem` TEXT NULL,
+  `status` VARCHAR(32) NULL,
+  `notes` TEXT NULL,
+  `reminder_note` TEXT NULL,
+  `reminder_minutes_before` INT NULL,
+  `is_offline` TINYINT(1) NULL,
+  `walk_in` TINYINT(1) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_appt_date` (`date`),
+  KEY `idx_appt_phone` (`phone`),
+  KEY `idx_appt_doc_date_time` (`doctor_name`, `date`, `time`),
+  KEY `idx_appt_creation` (`_creationTime`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `appointment_daily_counts` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `date` VARCHAR(32) NOT NULL,
+  `count` INT NOT NULL DEFAULT 0,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  UNIQUE KEY `idx_appt_daily_date` (`date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `reference_counter` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `counter_id` INT NOT NULL,
+  `current_number` INT NOT NULL,
+  PRIMARY KEY (`_id`),
+  UNIQUE KEY `idx_ref_counter_id` (`counter_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `review_register` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `review_date` VARCHAR(32) NOT NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `chief_complaint_or_treatment` TEXT NULL,
+  `findings_notes` TEXT NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `prescription_id` VARCHAR(64) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_rev_date` (`review_date`),
+  KEY `idx_rev_phone` (`phone_number`),
+  KEY `idx_rev_status` (`status`),
+  KEY `idx_rev_ref` (`reference_number`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `patient_recalls` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `recall_type` VARCHAR(128) NOT NULL,
+  `due_date` VARCHAR(32) NOT NULL,
+  `last_visit_date` VARCHAR(32) NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `notes` TEXT NULL,
+  `contacted_date` VARCHAR(32) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_recall_due` (`due_date`),
+  KEY `idx_recall_phone` (`phone_number`),
+  KEY `idx_recall_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `patient_followups` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `followup_date` VARCHAR(32) NOT NULL,
+  `treatment_summary` TEXT NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `status` VARCHAR(64) NOT NULL,
+  `notes` TEXT NULL,
+  `next_followup_date` VARCHAR(32) NULL,
+  `prescription_id` VARCHAR(64) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_followup_date` (`followup_date`),
+  KEY `idx_followup_phone` (`phone_number`),
+  KEY `idx_followup_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `crown_cutting_register` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `tooth_numbers` VARCHAR(128) NOT NULL,
+  `crown_type` VARCHAR(128) NULL,
+  `shade` VARCHAR(64) NULL,
+  `cutting_date` VARCHAR(32) NOT NULL,
+  `dentist_name` VARCHAR(255) NULL,
+  `lab_name` VARCHAR(255) NULL,
+  `impression_type` VARCHAR(128) NULL,
+  `expected_delivery_date` VARCHAR(32) NULL,
+  `fixed_date` VARCHAR(32) NULL,
+  `lab_cost` DOUBLE NULL,
+  `patient_cost` DOUBLE NULL,
+  `treatment_reference` TEXT NULL,
+  `crown_status` VARCHAR(64) NULL,
+  `status` VARCHAR(64) NOT NULL,
+  `notes` TEXT NULL,
+  `prescription_id` VARCHAR(64) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_cc_cutting_date` (`cutting_date`),
+  KEY `idx_cc_fixed_date` (`fixed_date`),
+  KEY `idx_cc_lab` (`lab_name`),
+  KEY `idx_cc_status` (`status`),
+  KEY `idx_cc_phone` (`phone_number`),
+  KEY `idx_cc_ref` (`reference_number`),
+  KEY `idx_cc_rx` (`prescription_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `crown_received_register` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `crown_cutting_id` VARCHAR(64) NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `tooth_numbers` VARCHAR(128) NOT NULL,
+  `crown_type` VARCHAR(128) NULL,
+  `shade` VARCHAR(64) NULL,
+  `lab_name` VARCHAR(255) NULL,
+  `cutting_date` VARCHAR(32) NULL,
+  `received_date` VARCHAR(32) NOT NULL,
+  `received_by` VARCHAR(255) NULL,
+  `fitting_date` VARCHAR(32) NULL,
+  `status` VARCHAR(64) NOT NULL,
+  `lab_bill_no` VARCHAR(128) NULL,
+  `lab_amount` DOUBLE NULL,
+  `remarks` TEXT NULL,
+  `prescription_id` VARCHAR(64) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_cr_received_date` (`received_date`),
+  KEY `idx_cr_lab` (`lab_name`),
+  KEY `idx_cr_status` (`status`),
+  KEY `idx_cr_cutting` (`crown_cutting_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `material_transactions` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `material_id` VARCHAR(64) NULL,
+  `material_name` VARCHAR(255) NOT NULL,
+  `subdivision` VARCHAR(64) NOT NULL,
+  `transaction_type` VARCHAR(32) NOT NULL,
+  `quantity` DOUBLE NOT NULL,
+  `unit` VARCHAR(32) NULL,
+  `rate` DOUBLE NOT NULL,
+  `total_cost` DOUBLE NOT NULL,
+  `vendor_name` VARCHAR(255) NULL,
+  `invoice_no` VARCHAR(128) NULL,
+  `transaction_date` VARCHAR(32) NOT NULL,
+  `recorded_by` VARCHAR(255) NULL,
+  `balance_after` DOUBLE NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_mat_tx_date` (`transaction_date`),
+  KEY `idx_mat_tx_subdiv` (`subdivision`),
+  KEY `idx_mat_tx_type` (`transaction_type`),
+  KEY `idx_mat_tx_mat` (`material_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `staff_members` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `role` VARCHAR(128) NOT NULL,
+  `phone` VARCHAR(64) NULL,
+  `fixed_salary` DOUBLE NOT NULL DEFAULT 0,
+  `advance_balance` DOUBLE NULL DEFAULT 0,
+  `joining_date` VARCHAR(32) NULL,
+  `status` VARCHAR(32) NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_staff_name` (`name`),
+  KEY `idx_staff_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `staff_payments` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `staff_id` VARCHAR(64) NULL,
+  `staff_name` VARCHAR(255) NOT NULL,
+  `staff_role` VARCHAR(128) NOT NULL,
+  `staff_phone` VARCHAR(64) NULL,
+  `salary_month` VARCHAR(16) NOT NULL,
+  `payment_date` VARCHAR(32) NOT NULL,
+  `payment_type` VARCHAR(64) NOT NULL,
+  `base_salary` DOUBLE NULL,
+  `amount_paid` DOUBLE NOT NULL,
+  `advance_deducted` DOUBLE NULL,
+  `previous_payments_total` DOUBLE NULL,
+  `pending_balance` DOUBLE NULL,
+  `payment_mode` VARCHAR(32) NOT NULL,
+  `transaction_reference` VARCHAR(128) NULL,
+  `paid_by` VARCHAR(255) NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_staff_pay_name` (`staff_name`),
+  KEY `idx_staff_pay_date` (`payment_date`),
+  KEY `idx_staff_pay_month` (`salary_month`),
+  KEY `idx_staff_pay_type` (`payment_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `investigations` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `patient_id` VARCHAR(64) NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `phone_number` VARCHAR(64) NOT NULL,
+  `reference_number` VARCHAR(64) NULL,
+  `prescription_id` VARCHAR(64) NULL,
+  `investigation_type` VARCHAR(128) NOT NULL,
+  `investigation_status` VARCHAR(64) NULL,
+  `report_storage_id` VARCHAR(255) NULL,
+  `investigation_date` VARCHAR(32) NOT NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `technician_name` VARCHAR(255) NULL,
+  `indication` TEXT NULL,
+  `findings` TEXT NULL,
+  `film_type` VARCHAR(32) NULL,
+  `cost` DOUBLE NULL,
+  `payment_status` VARCHAR(32) NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_inv_date` (`investigation_date`),
+  KEY `idx_inv_type_date` (`investigation_type`, `investigation_date`),
+  KEY `idx_inv_phone` (`phone_number`),
+  KEY `idx_inv_ref` (`reference_number`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `doctors` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `doctor_type` VARCHAR(32) NOT NULL,
+  `commission_percentage` DOUBLE NULL,
+  `phone` VARCHAR(64) NULL,
+  `email` VARCHAR(255) NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `joining_date` VARCHAR(32) NULL,
+  `notes` TEXT NULL,
+  `signature_url` VARCHAR(255) NULL,
+  `first_visit_fee` DOUBLE NULL,
+  `followup_fee` DOUBLE NULL,
+  `followup_validity_days` INT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_doctors_status` (`status`),
+  KEY `idx_doctors_type` (`doctor_type`),
+  KEY `idx_doctors_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `doctor_payouts` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `doctor_id` VARCHAR(64) NOT NULL,
+  `doctor_name` VARCHAR(255) NOT NULL,
+  `month` VARCHAR(16) NOT NULL,
+  `total_revenue` DOUBLE NOT NULL,
+  `medicine_cost` DOUBLE NOT NULL,
+  `crown_cap_cost` DOUBLE NOT NULL,
+  `xray_cost` DOUBLE NOT NULL,
+  `consultation_cost` DOUBLE NOT NULL,
+  `braces_cost` DOUBLE NOT NULL,
+  `prostho_implant_cost` DOUBLE NULL,
+  `total_excluded` DOUBLE NOT NULL,
+  `eligible_revenue` DOUBLE NOT NULL,
+  `commission_percentage` DOUBLE NOT NULL,
+  `payout_amount` DOUBLE NOT NULL,
+  `paid_amount` DOUBLE NOT NULL,
+  `payment_status` VARCHAR(32) NOT NULL,
+  `payment_date` VARCHAR(32) NULL,
+  `payment_mode` VARCHAR(32) NULL,
+  `transaction_reference` VARCHAR(128) NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_doc_pay_doc` (`doctor_id`),
+  KEY `idx_doc_pay_month` (`month`),
+  KEY `idx_doc_pay_doc_month` (`doctor_id`, `month`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `stockists` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `contact_person` VARCHAR(255) NULL,
+  `phone` VARCHAR(64) NULL,
+  `email` VARCHAR(255) NULL,
+  `address` TEXT NULL,
+  `gst_number` VARCHAR(64) NULL,
+  `drug_license_no` VARCHAR(128) NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_stockists_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `stockist_bills` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `stockist_id` VARCHAR(64) NULL,
+  `stockist_name` VARCHAR(255) NOT NULL,
+  `bill_number` VARCHAR(128) NOT NULL,
+  `bill_date` VARCHAR(32) NOT NULL,
+  `due_date` VARCHAR(32) NULL,
+  `total_amount` DOUBLE NOT NULL,
+  `paid_amount` DOUBLE NOT NULL,
+  `balance_amount` DOUBLE NOT NULL,
+  `payment_status` VARCHAR(32) NOT NULL,
+  `items` LONGTEXT NULL,
+  `has_physical_copy` TINYINT(1) NULL,
+  `physical_copy_notes` TEXT NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_sb_stockist_name` (`stockist_name`),
+  KEY `idx_sb_bill_date` (`bill_date`),
+  KEY `idx_sb_status` (`payment_status`),
+  KEY `idx_sb_stockist_id` (`stockist_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `stockist_payments` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `stockist_bill_id` VARCHAR(64) NOT NULL,
+  `stockist_id` VARCHAR(64) NULL,
+  `stockist_name` VARCHAR(255) NOT NULL,
+  `bill_number` VARCHAR(128) NOT NULL,
+  `payment_date` VARCHAR(32) NOT NULL,
+  `amount` DOUBLE NOT NULL,
+  `payment_mode` VARCHAR(32) NOT NULL,
+  `transaction_reference` VARCHAR(128) NULL,
+  `noted_on_physical_copy` TINYINT(1) NULL,
+  `collected_by` VARCHAR(255) NULL,
+  `paid_by` VARCHAR(255) NULL,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_sp_bill` (`stockist_bill_id`),
+  KEY `idx_sp_date` (`payment_date`),
+  KEY `idx_sp_stockist` (`stockist_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `treatment_inventory_links` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `treatment_name` VARCHAR(255) NOT NULL,
+  `items` LONGTEXT NOT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `notes` TEXT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_til_name` (`treatment_name`),
+  KEY `idx_til_enabled` (`enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `diagnoses` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `count` INT NULL DEFAULT 1,
+  `category` VARCHAR(128) NULL,
+  `last_used_at` BIGINT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_diag_name` (`name`),
+  KEY `idx_diag_last_used` (`last_used_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `complaints` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `count` INT NULL DEFAULT 1,
+  `category` VARCHAR(128) NULL,
+  `last_used_at` BIGINT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_comp_name` (`name`),
+  KEY `idx_comp_last_used` (`last_used_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `opd_queue` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `queue_id` VARCHAR(128) NOT NULL,
+  `token` VARCHAR(32) NOT NULL,
+  `uhid` VARCHAR(64) NOT NULL,
+  `patientId` VARCHAR(64) NULL,
+  `appointmentId` VARCHAR(64) NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `age` VARCHAR(32) NOT NULL,
+  `ageUnit` VARCHAR(16) NULL,
+  `sex` VARCHAR(16) NOT NULL,
+  `phone` VARCHAR(64) NOT NULL,
+  `address` TEXT NULL,
+  `email` VARCHAR(255) NULL,
+  `whatsapp_number` VARCHAR(64) NULL,
+  `doctor` VARCHAR(255) NOT NULL,
+  `department` VARCHAR(128) NOT NULL,
+  `priority` VARCHAR(32) NOT NULL,
+  `visitType` VARCHAR(64) NOT NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `vitals` LONGTEXT NULL,
+  `consultationFee` DOUBLE NULL,
+  `paymentMode` VARCHAR(32) NULL,
+  `paymentStatus` VARCHAR(32) NULL,
+  `registeredAt` VARCHAR(64) NOT NULL,
+  `time` VARCHAR(32) NOT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_opd_queue_id` (`queue_id`),
+  KEY `idx_opd_status` (`status`),
+  KEY `idx_opd_doctor` (`doctor`),
+  KEY `idx_opd_registered_at` (`registeredAt`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `ipd_admissions` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `admission_id` VARCHAR(128) NOT NULL,
+  `ipdNumber` VARCHAR(64) NOT NULL,
+  `uhid` VARCHAR(64) NOT NULL,
+  `patientId` VARCHAR(64) NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `age` VARCHAR(32) NOT NULL,
+  `sex` VARCHAR(16) NOT NULL,
+  `phone` VARCHAR(64) NOT NULL,
+  `address` TEXT NOT NULL,
+  `email` VARCHAR(255) NULL,
+  `whatsapp_number` VARCHAR(64) NULL,
+  `medicalHistory` TEXT NULL,
+  `allergies` TEXT NULL,
+  `provisionalDiagnosis` TEXT NOT NULL,
+  `reasonForAdmission` TEXT NOT NULL,
+  `admissionDate` VARCHAR(32) NOT NULL,
+  `admissionTime` VARCHAR(32) NOT NULL,
+  `department` VARCHAR(128) NOT NULL,
+  `consultantDoctor` VARCHAR(255) NOT NULL,
+  `referredBy` VARCHAR(255) NULL,
+  `paymentCategory` VARCHAR(64) NOT NULL,
+  `ward` VARCHAR(128) NOT NULL,
+  `bedNumber` VARCHAR(64) NOT NULL,
+  `dailyRate` DOUBLE NOT NULL DEFAULT 0,
+  `nursingRatePerDay` DOUBLE NOT NULL DEFAULT 0,
+  `doctorRatePerVisit` DOUBLE NOT NULL DEFAULT 0,
+  `billableDaysOverride` DOUBLE NULL,
+  `bedChargesOverride` DOUBLE NULL,
+  `nursingChargesOverride` DOUBLE NULL,
+  `doctorVisitsCountOverride` DOUBLE NULL,
+  `doctorChargesOverride` DOUBLE NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `dischargeDate` VARCHAR(32) NULL,
+  `dischargeTime` VARCHAR(32) NULL,
+  `dischargeSummary` LONGTEXT NULL,
+  `vitals` LONGTEXT NULL,
+  `doctorNotes` LONGTEXT NULL,
+  `medications` LONGTEXT NULL,
+  `investigations` LONGTEXT NULL,
+  `procedures` LONGTEXT NULL,
+  `nursingNotes` LONGTEXT NULL,
+  `customCharges` LONGTEXT NULL,
+  `advances` LONGTEXT NULL,
+  `finalSettlement` LONGTEXT NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_ipd_admission_id` (`admission_id`),
+  KEY `idx_ipd_status` (`status`),
+  KEY `idx_ipd_uhid` (`uhid`),
+  KEY `idx_ipd_number` (`ipdNumber`),
+  KEY `idx_ipd_admission_date` (`admissionDate`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `ipd_bed_config` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `config_key` VARCHAR(64) NOT NULL,
+  `wards` LONGTEXT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  UNIQUE KEY `idx_ipd_bed_config_key` (`config_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `clinical_templates` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `template_id` VARCHAR(128) NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `category` VARCHAR(128) NOT NULL,
+  `doctor_name` VARCHAR(255) NULL,
+  `diagnosis` TEXT NULL,
+  `advice` TEXT NULL,
+  `dr_notes` TEXT NULL,
+  `quick_notes` TEXT NULL,
+  `findings` TEXT NULL,
+  `obstetric_history` TEXT NULL,
+  `procedure_advice` TEXT NULL,
+  `diet_exercise` TEXT NULL,
+  `investigations` TEXT NULL,
+  `general_examinations` TEXT NULL,
+  `systemic_examinations` TEXT NULL,
+  `past_medications` TEXT NULL,
+  `followup_count` VARCHAR(32) NULL,
+  `followup_unit` VARCHAR(32) NULL,
+  `medicines` LONGTEXT NULL,
+  `complaints` LONGTEXT NULL,
+  `tests_requested` LONGTEXT NULL,
+  `data` LONGTEXT NULL,
+  `description` TEXT NULL,
+  `section_key` VARCHAR(128) NULL,
+  `is_preset` TINYINT(1) NULL,
+  `created_at` BIGINT NULL,
+  `updated_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_ct_template_id` (`template_id`),
+  KEY `idx_ct_category` (`category`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `findings_catalog` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(512) NOT NULL,
+  `count` INT NULL DEFAULT 1,
+  `category` VARCHAR(128) NULL,
+  `last_used_at` BIGINT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_findings_name` (`name`(191)),
+  KEY `idx_findings_last_used` (`last_used_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `advice_catalog` (
+  `_id` VARCHAR(64) NOT NULL,
+  `_creationTime` BIGINT NOT NULL,
+  `name` VARCHAR(512) NOT NULL,
+  `count` INT NULL DEFAULT 1,
+  `category` VARCHAR(128) NULL,
+  `last_used_at` BIGINT NULL,
+  `created_at` BIGINT NULL,
+  PRIMARY KEY (`_id`),
+  KEY `idx_advice_name` (`name`(191)),
+  KEY `idx_advice_last_used` (`last_used_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `external_sync_ignored` (
+  `entity_type` VARCHAR(32) NOT NULL,
+  `external_id` VARCHAR(128) NOT NULL,
+  `deleted_at` BIGINT NOT NULL,
+  PRIMARY KEY (`entity_type`, `external_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+SET FOREIGN_KEY_CHECKS = 1;

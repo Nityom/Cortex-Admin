@@ -1,13 +1,11 @@
 // services/payment-transactions.ts
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-if (!convexUrl) {
-  throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured.");
-}
-const convex = new ConvexHttpClient(convexUrl);
+if (!convexUrl && process.env.NEXT_PUBLIC_BACKEND !== "hostinger") { throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured."); }
+const convex = new ConvexHttpClient(convexUrl || "");
 
 export interface PaymentTransaction {
   id: string;

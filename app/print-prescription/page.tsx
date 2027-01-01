@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useState, Suspense, Fragment } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { getPrescriptionById } from '@/services/prescription';
 import { doctorService } from '@/services/doctors';
@@ -55,6 +55,7 @@ interface PrescriptionData {
   treatment_plan?: any[];
   oral_exam_notes?: string;
   findings?: string;
+  obstetric_history?: string;
   clinical_findings?: string;
   diet_exercise?: string;
   referral_doctor?: string;
@@ -315,6 +316,7 @@ function PrintPrescriptionContent() {
           chief_complaint: data.chief_complaint || data.cc || '',
           medical_history: data.medical_history || data.mh || '',
           findings: data.findings || data.clinical_findings || data.oral_exam_notes || '',
+          obstetric_history: data.obstetric_history || '',
           investigation: data.investigation || '',
           diagnosis: data.diagnosis || data.de || '',
           treatment_plan: Array.isArray(rawTreatmentPlan) ? rawTreatmentPlan : [],
@@ -626,6 +628,8 @@ function PrintPrescriptionContent() {
       </div>
     );
   };
+
+  const renderObstetricHistory = () => null;
 
   const renderDiagnosis = () => {
     if (enabledSections.diagnosis === false || !diagnosisText) return null;
@@ -1659,6 +1663,8 @@ function PrintPrescriptionContent() {
                   return renderHistory();
                 case 'findings':
                   return renderFindings();
+                case 'obstetric_history':
+                  return null;
                 case 'diagnosis':
                   return renderDiagnosis();
                 case 'drawing_board':

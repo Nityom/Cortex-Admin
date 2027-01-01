@@ -1,14 +1,12 @@
 // services/prescription.ts
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 import { clearBillsCache } from "./bills";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-if (!convexUrl) {
-  throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured.");
-}
-const convex = new ConvexHttpClient(convexUrl);
+if (!convexUrl && process.env.NEXT_PUBLIC_BACKEND !== "hostinger") { throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured."); }
+const convex = new ConvexHttpClient(convexUrl || "");
 
 export interface DosageSchedule {
   id?: string;
@@ -86,6 +84,7 @@ export interface Prescription {
   diagnosis?: string;
   treatment_plan?: any; // can be string[] (legacy) or TreatmentPlanItem[]
   findings?: string;
+  obstetric_history?: string;
   oral_exam_notes?: string;
   dr_notes?: string;
   selected_teeth?: ToothData[];
@@ -346,3 +345,75 @@ export const autoSavePrescriptionDiagnosis = async (id: string, diagnosis: strin
   }
 };
 
+export const saveFinding = async (name: string, category?: string) => {
+  try {
+    return await (convex as any).mutation((api.prescriptions as any).saveFinding, { name, category });
+  } catch (err) {
+    console.error('Error saving finding:', err);
+    return null;
+  }
+};
+
+export const getFindingSuggestions = async (query?: string, limit?: number): Promise<string[]> => {
+  try {
+    return await (convex as any).query((api.prescriptions as any).getFindingSuggestions, { query, limit });
+  } catch (err) {
+    console.error('Error fetching finding suggestions:', err);
+    return [];
+  }
+};
+
+export const autoSavePrescriptionFinding = async (id: string | undefined, findings: string) => {
+  const validId = id && id !== 'undefined' && id !== 'null' && !id.toString().startsWith('TMP-') ? id : '';
+  try {
+    await (convex as any).mutation((api.prescriptions as any).autoSavePrescriptionFinding, {
+      id: (validId || undefined) as any,
+      findings,
+    });
+    return true;
+  } catch (err) {
+    console.error('Error auto-saving prescription finding:', err);
+    return false;
+  }
+};
+
+export const saveAdvice = async (name: string, category?: string) => {
+  try {
+    return await (convex as any).mutation((api.prescriptions as any).saveAdvice, { name, category });
+  } catch (err) {
+    console.error('Error saving advice:', err);
+    return null;
+  }
+};
+
+export const getAdviceSuggestions = async (query?: string, limit?: number): Promise<string[]> => {
+  try {
+    return await (convex as any).query((api.prescriptions as any).getAdviceSuggestions, { query, limit });
+  } catch (err) {
+    console.error('Error fetching advice suggestions:', err);
+    return [];
+  }
+};
+
+export const autoSavePrescriptionAdvice = async (id: string | undefined, advice: string) => {
+  const validId = id && id !== 'undefined' && id !== 'null' && !id.toString().startsWith('TMP-') ? id : '';
+  try {
+    await (convex as any).mutation((api.prescriptions as any).autoSavePrescriptionAdvice, {
+      id: (validId || undefined) as any,
+      advice,
+    });
+    return true;
+  } catch (err) {
+    console.error('Error auto-saving prescription advice:', err);
+    return false;
+  }
+};
+
+
+export const autoSavePrescriptionObstetricHistory = async (id: string, obstetricHistory: string): Promise<void> => {
+  if (!id || id === 'undefined' || id === 'null' || id.startsWith('TMP-')) return;
+  await convex.mutation(api.prescriptions.autoSavePrescriptionObstetricHistory, {
+    id,
+    obstetric_history: obstetricHistory,
+  });
+};

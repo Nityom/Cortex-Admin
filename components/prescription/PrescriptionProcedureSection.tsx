@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Sparkles, Trash2 } from 'lucide-react';
+import { LiveDoctorFeeRecord, resolveDoctorFeeConfig } from '@/config/hospital';
 
 export interface TreatmentItem {
   id: number;
@@ -30,6 +31,8 @@ interface PrescriptionProcedureSectionProps {
   setRepeatPatient?: (isRepeat: boolean) => void;
   saveProcedureToCatalog: (name: string, price: number) => void;
   defaultDate?: string;
+  selectedDoctorName?: string;
+  liveDoctors?: LiveDoctorFeeRecord[];
 }
 
 export default function PrescriptionProcedureSection({
@@ -44,6 +47,8 @@ export default function PrescriptionProcedureSection({
   setRepeatPatient,
   saveProcedureToCatalog,
   defaultDate = new Date().toISOString().slice(0, 10),
+  selectedDoctorName,
+  liveDoctors,
 }: PrescriptionProcedureSectionProps) {
   const [selectedTreatmentName, setSelectedTreatmentName] = useState('');
   const [selectedTreatmentPrice, setSelectedTreatmentPrice] = useState('');
@@ -139,7 +144,8 @@ export default function PrescriptionProcedureSection({
               const checked = e.target.checked;
               setApplyConsultationCharge(checked);
               if (checked && (!consultationCharge || consultationCharge === 0)) {
-                setConsultationCharge(isNewPatient ? 400 : 200);
+                const feeConfig = resolveDoctorFeeConfig(selectedDoctorName, liveDoctors);
+                setConsultationCharge(isNewPatient ? feeConfig.firstVisit : feeConfig.followupVisit);
               }
             }}
             className="mt-0.5 h-5 w-5 accent-emerald-600 cursor-pointer"

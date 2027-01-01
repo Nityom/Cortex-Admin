@@ -7,9 +7,9 @@ import { materialTransactionService } from '@/services/registers';
 import { MaterialTransaction } from '@/types/registers';
 import { PlusCircle, X, Trash2, Search, ArrowUp, ArrowDown, Package, Pill, RefreshCw, Edit, ArrowDownLeft, ArrowUpRight, History, Layers, ExternalLink, Link2 } from 'lucide-react';
 import { useIsAdmin } from '@/hooks/use-is-admin';
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 
 const convex = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL || "");
 

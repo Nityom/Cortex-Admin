@@ -4,9 +4,9 @@ import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import PrintableExtractionDues from '@/components/PrintableExtractionDues';
 import { formatDate as formatDateUtil } from '@/lib/utils';
-import { ConvexHttpClient } from 'convex/browser';
+import { ConvexHttpClient } from "@/lib/backend/browser";
 // @ts-ignore
-import { api } from '@/convex/_generated/api';
+import { api } from "@/lib/backend/api";
 
 const convex = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL || "");
 

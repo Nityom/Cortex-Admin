@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useQuery, useMutation } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { useQuery, useMutation } from "@/lib/backend/react";
+import { api } from "@/lib/backend/api";
 import {
   IPDAdmission,
   COMPLETE_IPD_CHARGES_CATALOG,

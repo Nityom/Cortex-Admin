@@ -1,15 +1,13 @@
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "@/lib/backend/browser";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
 
-if (!convexUrl) {
-  throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured.");
-}
+if (!convexUrl && process.env.NEXT_PUBLIC_BACKEND !== "hostinger") { throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured."); }
 
-export const convex = new ConvexHttpClient(convexUrl);
+export const convex = new ConvexHttpClient(convexUrl || "");
 
 export type ConvexMutationRef = Parameters<ConvexHttpClient["mutation"]>[0];
 export type ConvexQueryRef = Parameters<ConvexHttpClient["query"]>[0];

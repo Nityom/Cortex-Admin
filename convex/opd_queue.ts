@@ -1,6 +1,8 @@
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { adjustDailyAppointmentCount } from "./appointmentCounts";
+import { isExternalAppointment, isExternalQueueId } from "./hostingerSync";
 
 export const list = query({
   args: {
@@ -156,6 +158,7 @@ export const upsert = mutation({
     };
 
     let recordId: any;
+    let shouldPush = false;
     if (existing) {
       // Check if any field actually changed before writing to prevent spurious DB write I/O & subscription invalidations
       const hasChanges = Object.entries(payload).some(([key, val]) => {
@@ -164,6 +167,7 @@ export const upsert = mutation({
       });
       if (hasChanges) {
         await ctx.db.patch(existing._id, payload);
+        shouldPush = true;
       }
       recordId = existing._id;
     } else {
@@ -171,6 +175,7 @@ export const upsert = mutation({
         ...payload,
         created_at: now,
       });
+      shouldPush = true;
     }
 
     // When an active OPD check-in/registration (opd_*) is saved,
@@ -210,6 +215,15 @@ export const upsert = mutation({
           }
         }
       }
+    }
+
+    if (shouldPush && (isExternalQueueId(args.id) || !args.walkInAppointment)) {
+      await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+        type: "opd_queue",
+        action: "upsert",
+        id: String(recordId),
+        queue_id: args.id,
+      });
     }
 
     return recordId;
@@ -260,10 +274,26 @@ export const updateStatus = mutation({
           try {
             const appt: any = await ctx.db.get(apptId as any);
             if (appt && appt.status !== "COMPLETED") {
-              await ctx.db.patch(appt._id, { status: "COMPLETED" });
+              await ctx.db.patch(appt._id, { status: "COMPLETED", updated_at: Date.now() });
+              if (isExternalAppointment(appt)) {
+                await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+                  type: "appointment",
+                  action: "upsert",
+                  id: String(appt._id),
+                });
+              }
             }
           } catch {}
         }
+      }
+
+      if (isExternalQueueId(existing.queue_id)) {
+        await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+          type: "opd_queue",
+          action: "upsert",
+          id: String(existing._id),
+          queue_id: existing.queue_id,
+        });
       }
 
       return true;
@@ -299,7 +329,14 @@ export const remove = mutation({
         try {
           const appt: any = await ctx.db.get(apptId as any);
           if (appt) {
-            await ctx.db.patch(appt._id, { status: "CANCELLED" });
+            await ctx.db.patch(appt._id, { status: "CANCELLED", updated_at: Date.now() });
+            if (isExternalAppointment(appt)) {
+              await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+                type: "appointment",
+                action: "upsert",
+                id: String(appt._id),
+              });
+            }
           }
         } catch {}
       }
@@ -325,6 +362,13 @@ export const remove = mutation({
       }
 
       await ctx.db.delete(existing._id);
+      if (isExternalQueueId(existing.queue_id)) {
+        await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+          type: "opd_queue",
+          action: "remove",
+          queue_id: existing.queue_id,
+        });
+      }
       return true;
     }
     return false;
@@ -346,7 +390,14 @@ export const clearAll = mutation({
         try {
           const appt: any = await ctx.db.get(apptId as any);
           if (appt) {
-            await ctx.db.patch(appt._id, { status: "CANCELLED" });
+            await ctx.db.patch(appt._id, { status: "CANCELLED", updated_at: Date.now() });
+            if (isExternalAppointment(appt)) {
+              await ctx.scheduler.runAfter(0, internal.hostingerSync.pushEvent, {
+                type: "appointment",
+                action: "upsert",
+                id: String(appt._id),
+              });
+            }
           }
         } catch {}
       }

@@ -49,9 +49,9 @@ import { createPatient, getPatientByPhoneNumber, getPatientById } from "@/servic
 import { Patient } from "@/types/patient";
 import { createBill, updateBill } from "@/services/bills";
 import { hospitalConfig, getDoctorProfile } from "@/config/hospital";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery, useMutation } from "@/lib/backend/react";
 // @ts-ignore
-import { api } from "@/convex/_generated/api";
+import { api } from "@/lib/backend/api";
 
 // ─────────────────────────────────────────────────────────────
 // MODULAR SUBCOMPONENTS & TYPES
